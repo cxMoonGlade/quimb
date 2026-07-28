@@ -1,0 +1,106 @@
+"""Experimental Clifford-augmented Quimb PEPS carrier.
+
+The API is intentionally opt-in and may change while hybrid measurement,
+Record folding, finite-bond evidence, and non-NumPy backends are developed.
+"""
+
+from ._numerics import NUMERICAL_TOLERANCE
+from .carrier import (
+    BranchEvidence,
+    CarrierStateError,
+    MeasurementBranch,
+    QuimbPEPSCarrier,
+    ResidualUpdate,
+    UnsupportedResidualOperation,
+)
+from .coherent import (
+    CoherentPauliSum,
+    CoherentPauliTerm,
+    StructuralZeroOperator,
+)
+from .frame import (
+    SDIM_INSPECTED_COMMIT,
+    SDIM_SUPPORTED_VERSION,
+    CliffordFrame,
+    FrameBackendStatus,
+    FrameBackendUnavailable,
+    SdimCliffordFrame,
+    StimCliffordFrame,
+    sdim_backend_status,
+)
+from .metrics import ExactStateMetrics, evaluate_exact_state_metrics
+from .pauli import (
+    PAULI_MATRICES,
+    QubitPauliWord,
+    local_pauli_matrix,
+    local_pauli_rotation_matrix,
+)
+from .pepo import (
+    DEFAULT_MAX_LOCAL_OPERATOR_ELEMENTS,
+    EdgeBondUpdate,
+    TreePEPOLowering,
+)
+from .resources import (
+    COMPLEX128_BYTES_PER_ELEMENT,
+    GCAPEPSResourceLimits,
+    PEPOConstructionLedger,
+    PEPOResourceError,
+    SiteTensorUpdate,
+)
+from .routing import (
+    RoutedTree,
+    RoutingError,
+    deterministic_routing_tree,
+)
+from .reference import (
+    GlobalDirectSumReference,
+    build_global_direct_sum_reference,
+)
+from .state import (
+    GCAPEPSState,
+    PauliRotationCarrier,
+    RoutingEvent,
+)
+
+__all__ = (
+    "NUMERICAL_TOLERANCE",
+    "PAULI_MATRICES",
+    "SDIM_INSPECTED_COMMIT",
+    "SDIM_SUPPORTED_VERSION",
+    "BranchEvidence",
+    "CarrierStateError",
+    "CliffordFrame",
+    "COMPLEX128_BYTES_PER_ELEMENT",
+    "CoherentPauliSum",
+    "CoherentPauliTerm",
+    "DEFAULT_MAX_LOCAL_OPERATOR_ELEMENTS",
+    "EdgeBondUpdate",
+    "ExactStateMetrics",
+    "FrameBackendStatus",
+    "FrameBackendUnavailable",
+    "GCAPEPSResourceLimits",
+    "GCAPEPSState",
+    "GlobalDirectSumReference",
+    "MeasurementBranch",
+    "PEPOConstructionLedger",
+    "PEPOResourceError",
+    "PauliRotationCarrier",
+    "QubitPauliWord",
+    "QuimbPEPSCarrier",
+    "ResidualUpdate",
+    "RoutingEvent",
+    "RoutedTree",
+    "RoutingError",
+    "SdimCliffordFrame",
+    "StimCliffordFrame",
+    "StructuralZeroOperator",
+    "SiteTensorUpdate",
+    "TreePEPOLowering",
+    "UnsupportedResidualOperation",
+    "build_global_direct_sum_reference",
+    "local_pauli_matrix",
+    "local_pauli_rotation_matrix",
+    "deterministic_routing_tree",
+    "evaluate_exact_state_metrics",
+    "sdim_backend_status",
+)

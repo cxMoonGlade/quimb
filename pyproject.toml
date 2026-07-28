@@ -42,6 +42,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gcapeps = [
+    "stim>=1.16",
+]
 recommended = [
     "autograd",
     "cmaes",
@@ -60,7 +63,8 @@ advanced_solvers = [
 tests = [
     "coverage",
     "pytest",
-    "pytest-cov"
+    "pytest-cov",
+    "stim==1.16.0",
 ]
 docs = [
     "astroid",
@@ -96,7 +100,20 @@ testpaths = ["tests"]
 filterwarnings = ["once"]
 
 [tool.coverage.run]
-omit = ["*/quimb/experimental/*"]
+omit = [
+    "*/quimb/experimental/__init__.py",
+    "*/quimb/experimental/autojittn.py",
+    "*/quimb/experimental/schematic.py",
+    "*/quimb/experimental/tn_marginals.py",
+    "*/quimb/experimental/belief_propagation/*",
+    "*/quimb/experimental/cluster_update/*",
+    "*/quimb/experimental/merabuilder/*",
+    "*/quimb/experimental/misc/*",
+    "*/quimb/experimental/operatorbuilder/*",
+    "*/quimb/experimental/tensor_1d_gate/*",
+    "*/quimb/experimental/tensor_2d_gate_lr_old/*",
+    "*/quimb/experimental/tnvmc/*",
+]
 source = ["quimb"]
 
 [tool.ruff]
@@ -172,6 +189,7 @@ pytest-cov= "*"
 
 [tool.pixi.feature.testing.pypi-dependencies]
 build = "*"
+stim = "==1.16.0"
 
 [tool.pixi.feature.docs.dependencies]
 astroid = "*"
