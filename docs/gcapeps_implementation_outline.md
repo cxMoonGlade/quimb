@@ -312,37 +312,49 @@ Implemented tasks:
    \(g'_e=g_e\otimes\mathbf 1_r\);
 7. freeze and validate pre/post dimensions on every graph edge;
 8. preflight every local/total operator tensor, candidate tensor, predicted
-   bond, and cumulative routed-rank-product guard before block allocation;
-9. freeze a per-site/aggregate numerical-only resource ledger containing
-   predicted/observed elements, logical complex128 bytes, dtype, and backend;
-10. independently rederive route membership, bond growth, routed degree, local
-    operator size, and candidate tensor growth from the frozen tree, while
-    binding caller-owned limits, prior routed-rank products, and pre-lowering
-    gauge values to the exact routed and off-tree gauge rules;
-11. reject graph mismatch, nonfinite tensors/gauges, resource overflow,
-   structural-zero operators, and nonunitary operators that annihilate the
-   current exact-small state before commit;
-12. keep Quimb's algebraic global direct sum only as a debug reference.
+   bond, PEPO-only Eq. (17) product, and combined PEPO/refactor product before
+   block allocation;
+9. keep the PEPO rank factor, refactor operator-Schmidt factor, their cumulative
+   products, and the combined total in separate edge columns; the current
+   no-refactor lowerer enforces the refactor factor as exactly one;
+10. freeze a per-site/aggregate numerical-only resource ledger containing
+    predicted/observed elements, logical complex128 bytes, dtype, and backend;
+11. independently rederive route membership, bond growth, routed degree, local
+    operator size, candidate tensor growth, and all three product ledgers from
+    the frozen tree, while binding caller-owned limits, prior products, and
+    pre-lowering gauge values to the exact routed and off-tree gauge rules;
+12. at most 10 qubits, compare every production lowering on the current
+    residual state with the complete phase- and scale-sensitive dense operator
+    action before commit; use cancellation-stable backward scales and record
+    above the ceiling that the state-action check was not run;
+13. reject graph mismatch, nonfinite tensors/gauges, resource overflow,
+    structural-zero operators, state-action corruption below the dense ceiling,
+    and nonunitary operators that annihilate the state before commit;
+14. keep Quimb's algebraic global direct sum only as a debug reference.
 
 Current focused gate:
 
 - 2x2 and 2x3 true-2D fixtures;
 - horizontal, vertical, loop, and disconnected pulled support;
-- dense equality without truncation;
+- dense state-action checks plus one exact-small full-basis reconstruction;
 - exact complex-amplitude agreement rather than fidelity-only agreement;
 - the measured edge ledger satisfies equality with the uncompressed bound;
 - construction-ledger predictions equal observed site and bond sizes;
 - complex64 input and scalar widening, conversion downgrade, and every local,
   total, bond, and cumulative-rank resource overflow refuse atomically before
   local block allocation;
-- deliberate route, bond-growth, degree, local-operator, and tensor-growth
-  ledger corruptions, plus a same-size gauge-value corruption, are rejected;
+- deliberate route, bond-growth, PEPO-factor, refactor-factor, combined-
+  product, degree, local-operator, and tensor-growth ledger corruptions, plus a
+  same-size gauge-value corruption, are rejected;
 - nontrivial existing gauges and continued native one/two-site evolution;
-- a deliberate dense-correct global bond-growth corruption changes an
-  off-tree bond, is detected, and cannot commit.
+- a pairwise-distinct old gauge at bond dimension two locks the
+  `(old_bond, term_label)` fusion convention against the reversed layout;
+- a deliberate dense-correct global bond-growth corruption and a separate
+  bond-correct amplitude corruption are both detected before commit.
 
-This phase proves a construction, not efficient contraction or small bond
-under repeated updates. The product bound may still grow exponentially.
+This phase implements an untruncated construction and exact-small numerical
+checks; it does not prove efficient contraction or small bond under repeated
+updates. The product bound may still grow exponentially.
 
 ### Phase 4: hybrid instruments and cross-round state
 

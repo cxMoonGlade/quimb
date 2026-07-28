@@ -40,13 +40,30 @@ persistent Quimb `CircuitPEPSSimpleUpdate` residual.
   angles without silently widening them. Dense audits also require a genuine
   complex128 result.
 - Every coherent update freezes the route, adapter revision, active rank,
-  per-edge dimensions, cumulative routed-rank products, gauge sizes,
-  configured cutoff, and the fact that no truncation or compression was
-  applied. Its numerical-only construction ledger records per-site operator
-  and state elements, predicted and observed tensor sizes, logical complex128
-  payload bytes, dtype, and backend. General nonunitary sums also receive an
-  exact full-overlap nonzero-state check before commit; Pauli rotations use
-  their algebraic unitary certificate.
+  per-edge dimensions, gauge sizes, configured cutoff, and the fact that no
+  truncation or compression was applied. Edge rows keep three meanings
+  separate: the PEPO-only Eq. (17) product, a refactor operator-Schmidt
+  product, and their total product. The current tree-PEPO path has no
+  nonidentity refactor and therefore enforces a refactor factor of exactly one;
+  this bookkeeping is not a Theorem-2 refactor implementation. Separate
+  resource guards cover both the PEPO-only and total products.
+- For every production tree lowering at most 10 qubits, the carrier compares
+  the complete post-lowering complex128 vector with
+  `operator.to_dense() @ pre_lowering_vector` before commit. The update records
+  the phase- and scale-sensitive maximum-amplitude and L2 errors. Their
+  numerical limits use coefficient-L1 and pre-state max/L2 backward scales, so
+  a near-zero result from coherent cancellation is not misclassified as a
+  construction error. Above 10 qubits it records
+  `not_checked_above_exact_small_ceiling` and relies only on the structural
+  validator. This checks the operator action on the current residual state,
+  not operator equality. It is derived from the same coherent-Pauli IR and is
+  not an independent oracle; the bitwise dense fixtures and exact-small basis
+  reconstruction remain separate test references.
+- The numerical-only construction ledger records per-site operator and state
+  elements, predicted and observed tensor sizes, logical complex128 payload
+  bytes, dtype, and backend. General nonunitary sums also receive an exact
+  full-overlap nonzero-state check before commit; Pauli rotations use their
+  algebraic unitary certificate.
 - The separate `evaluate_exact_state_metrics` acceptance helper compares two
   complete complex128 vectors using maximum amplitude error, relative norm
   error, and normalized squared fidelity. Its serializable record binds the
@@ -64,9 +81,13 @@ persistent Quimb `CircuitPEPSSimpleUpdate` residual.
 The Phase 3 suite covers 2x2 and 2x3 graphs, disconnected operator support,
 loop/off-tree bonds, complex coefficients, signed Y phases, tiny nonzero terms,
 custom site order, nontrivial gauges, continued native gates, disconnected
-graph failure, state annihilation, resource guards, and a dense-correct global
-bond-growth mutation. These are construction tests, not runtime or accuracy
-benchmarks.
+graph failure, state annihilation, resource guards, a dense-correct global
+bond-growth mutation, a bond-correct amplitude corruption, and a pairwise-
+distinct gauge fixture that distinguishes `(old_bond, term_label)` from the
+reversed fused layout. Clause markers are collection-checked against the
+declared set pinned by the fork commit. Marker coverage is a test-maintenance
+contract, not proof of a theorem clause. These are construction tests, not
+runtime or accuracy benchmarks.
 
 The ordinary test environments install Stim 1.16.0 as a required dependency,
 so missing Stim fails rather than skipping the GCAPEPS suite. The isolated
@@ -76,9 +97,13 @@ bootstrap is not a transitive dependency lock, commit binding, or byte
 attestation, and the bounded differential does not claim randomized,
 end-to-end carrier, generalized-qudit, or leakage-qutrit acceptance.
 
-Repeated routed updates can still grow a bond as
+Repeated routed updates can still grow a bond under the PEPO-only Eq. (17)
+ledger as
 \(D_e^{(m)}\le D_e^{(0)}\prod_{t:e\in T_t}r_t\), which may be exponential.
-Generic exact PEPS contraction remains hard. Finite-bond truncation,
+The separate total resource product is the PEPO product times the cumulative
+refactor operator-Schmidt product; the latter is exactly one in the current
+no-refactor fork. Generic exact PEPS contraction remains hard. Finite-bond
+truncation,
 measurement--reset--Record correctness, non-Markovian baths, matched plain-PEPS
 runtime, path-budgeted generic contraction, and live prime-\(d\) SDIM
 acceptance remain separate phases.

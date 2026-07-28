@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 
-
 DEFAULT_MAX_LOCAL_OPERATOR_ELEMENTS = 1 << 24
 COMPLEX128_BYTES_PER_ELEMENT = 16
 
@@ -25,6 +24,7 @@ class GCAPEPSResourceLimits:
     max_total_candidate_tensor_elements: int | None = None
     max_predicted_bond_dimension: int | None = None
     max_routed_rank_product: int | None = None
+    max_total_bond_growth_product: int | None = None
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -132,9 +132,7 @@ class PEPOConstructionLedger:
             limits=limits,
             site_tensors=rows,
             complex128_bytes_per_element=COMPLEX128_BYTES_PER_ELEMENT,
-            operator_elements_total=sum(
-                row.operator_elements for row in rows
-            ),
+            operator_elements_total=sum(row.operator_elements for row in rows),
             operator_elements_largest_site=max(
                 row.operator_elements for row in rows
             ),

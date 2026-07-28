@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -24,7 +24,6 @@ from .resources import (
     SiteTensorUpdate,
 )
 from .routing import RoutedTree, deterministic_routing_tree
-
 
 _COMPLEX128 = np.dtype(np.complex128)
 _ALLOWED_GAUGE_DTYPES = frozenset(
@@ -52,6 +51,27 @@ class EdgeBondUpdate:
     gauge_present_before: bool
     gauge_size_before: int | None
     gauge_size_after: int | None
+    pepo_rank_factor: int = field(default=1, kw_only=True)
+    refactor_operator_schmidt_factor: int = field(
+        default=1,
+        kw_only=True,
+    )
+    refactor_operator_schmidt_product_before: int = field(
+        default=1,
+        kw_only=True,
+    )
+    refactor_operator_schmidt_product_after: int = field(
+        default=1,
+        kw_only=True,
+    )
+    total_bond_growth_product_before: int = field(
+        default=1,
+        kw_only=True,
+    )
+    total_bond_growth_product_after: int = field(
+        default=1,
+        kw_only=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -79,6 +99,28 @@ class TreePEPOLowering:
             for row in self.edge_bonds
         }
 
+    @property
+    def refactor_operator_schmidt_products_after(
+        self,
+    ) -> dict[tuple[object, object], int]:
+        """Per-edge refactor products after this construction."""
+
+        return {
+            row.site_edge: row.refactor_operator_schmidt_product_after
+            for row in self.edge_bonds
+        }
+
+    @property
+    def total_bond_growth_products_after(
+        self,
+    ) -> dict[tuple[object, object], int]:
+        """Per-edge combined PEPO and refactor products."""
+
+        return {
+            row.site_edge: row.total_bond_growth_product_after
+            for row in self.edge_bonds
+        }
+
 
 @dataclass(frozen=True)
 class _SiteConstructionPlan:
@@ -98,9 +140,7 @@ def _require_numpy_complex128_array(array, *, name: str) -> np.ndarray:
     if not isinstance(array, np.ndarray):
         raise TypeError(f"{name} must be a NumPy array")
     if array.dtype != _COMPLEX128:
-        raise TypeError(
-            f"{name} dtype must be complex128, got {array.dtype}"
-        )
+        raise TypeError(f"{name} dtype must be complex128, got {array.dtype}")
     if not np.isfinite(array).all():
         raise ValueError(f"{name} contains a non-finite value")
     return array
@@ -108,9 +148,7 @@ def _require_numpy_complex128_array(array, *, name: str) -> np.ndarray:
 
 def _require_numpy_complex128_tensor(tensor, *, name: str) -> np.ndarray:
     if tensor.backend != "numpy":
-        raise TypeError(
-            f"{name} backend must be numpy, got {tensor.backend}"
-        )
+        raise TypeError(f"{name} backend must be numpy, got {tensor.backend}")
     return _require_numpy_complex128_array(tensor.data, name=name)
 
 
@@ -178,41 +216,65 @@ def _enforce_resource_guard(
         )
 
 
+def _require_positive_integer(value, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def _normalize_edge_products(
+    *,
+    products,
+    graph_edges,
+    name: str,
+) -> dict[frozenset, int]:
+    graph_keys = {_edge_key(*edge) for edge in graph_edges}
+    if products is None:
+        return {key: 1 for key in graph_keys}
+    if not isinstance(products, Mapping):
+        raise TypeError(f"{name} must be a mapping or None")
+
+    normalized = {}
+    for raw_edge, value in products.items():
+        if not isinstance(raw_edge, (tuple, list, frozenset)):
+            raise TypeError(f"{name} keys must be two-site edges")
+        edge = tuple(raw_edge)
+        if len(edge) != 2:
+            raise ValueError(f"{name} keys must contain two sites")
+        key = _edge_key(*edge)
+        if key in normalized:
+            raise ValueError(f"{name} contains a duplicate edge")
+        normalized[key] = _require_positive_integer(
+            value,
+            name=f"{name} value",
+        )
+    if set(normalized) != graph_keys:
+        raise ValueError(f"{name} must cover exactly the PEPS graph")
+    return normalized
+
+
 def _normalize_routed_rank_products(
     *,
     routed_rank_products,
     graph_edges,
 ) -> dict[frozenset, int]:
-    graph_keys = {_edge_key(*edge) for edge in graph_edges}
-    if routed_rank_products is None:
-        return {key: 1 for key in graph_keys}
-    if not isinstance(routed_rank_products, Mapping):
-        raise TypeError("routed_rank_products must be a mapping or None")
+    return _normalize_edge_products(
+        products=routed_rank_products,
+        graph_edges=graph_edges,
+        name="routed_rank_products",
+    )
 
-    normalized = {}
-    for raw_edge, value in routed_rank_products.items():
-        if not isinstance(raw_edge, (tuple, list, frozenset)):
-            raise TypeError(
-                "routed_rank_products keys must be two-site edges"
-            )
-        edge = tuple(raw_edge)
-        if len(edge) != 2:
-            raise ValueError(
-                "routed_rank_products keys must contain two sites"
-            )
-        key = _edge_key(*edge)
-        if key in normalized:
-            raise ValueError("routed_rank_products contains a duplicate edge")
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(
-                "routed rank products must be positive integers"
-            )
-        normalized[key] = value
-    if set(normalized) != graph_keys:
-        raise ValueError(
-            "routed_rank_products must cover exactly the PEPS graph"
-        )
-    return normalized
+
+def _normalize_refactor_operator_schmidt_products(
+    *,
+    refactor_operator_schmidt_products,
+    graph_edges,
+) -> dict[frozenset, int]:
+    return _normalize_edge_products(
+        products=refactor_operator_schmidt_products,
+        graph_edges=graph_edges,
+        name="refactor_operator_schmidt_products",
+    )
 
 
 def _finite_tensor_data(psi) -> None:
@@ -240,6 +302,7 @@ def validate_lowering_against_peps(
     expected_resource_limits: GCAPEPSResourceLimits,
     expected_routed_rank_products,
     expected_gauges_before,
+    expected_refactor_operator_schmidt_products,
 ) -> None:
     """Recheck a frozen ledger against candidate and caller-owned policy."""
 
@@ -280,10 +343,10 @@ def validate_lowering_against_peps(
         terminals=expected_terminals,
     )
     if lowering.tree != expected_tree:
-        raise ValueError("routing tree disagrees with caller operator and graph")
-    if lowering.gauge_strategy != (
-        "extend_raw_vidal_gauge_over_term_label"
-    ):
+        raise ValueError(
+            "routing tree disagrees with caller operator and graph"
+        )
+    if lowering.gauge_strategy != ("extend_raw_vidal_gauge_over_term_label"):
         raise ValueError("unexpected exact tree gauge strategy")
     if lowering.max_local_operator_elements != (
         expected_resource_limits.max_local_operator_elements
@@ -291,6 +354,12 @@ def validate_lowering_against_peps(
         raise ValueError("lowering local operator limit disagrees with policy")
     expected_prior_products = _normalize_routed_rank_products(
         routed_rank_products=expected_routed_rank_products,
+        graph_edges=actual_graph_edges,
+    )
+    expected_refactor_products = _normalize_refactor_operator_schmidt_products(
+        refactor_operator_schmidt_products=(
+            expected_refactor_operator_schmidt_products
+        ),
         graph_edges=actual_graph_edges,
     )
     if set(expected_gauges_before) != set(gauges):
@@ -369,7 +438,10 @@ def validate_lowering_against_peps(
             continue
         visited.add(site)
         frontier.extend(tree_adjacency[site] - visited)
-    if visited != set(tree_vertices) or len(tree_edge_keys) != len(visited) - 1:
+    if (
+        visited != set(tree_vertices)
+        or len(tree_edge_keys) != len(visited) - 1
+    ):
         raise ValueError("routing tree must be connected and acyclic")
     for site, row in site_rows.items():
         tensor = psi[site]
@@ -410,8 +482,7 @@ def validate_lowering_against_peps(
         ):
             raise ValueError("input state payload byte ledger is inconsistent")
         if row.predicted_state_payload_bytes_after != (
-            row.predicted_state_elements_after
-            * COMPLEX128_BYTES_PER_ELEMENT
+            row.predicted_state_elements_after * COMPLEX128_BYTES_PER_ELEMENT
         ):
             raise ValueError(
                 "predicted state payload byte ledger is inconsistent"
@@ -427,7 +498,9 @@ def validate_lowering_against_peps(
         if row.state_dtype_after != "complex128":
             raise ValueError("site tensor dtype ledger is inconsistent")
         if row.state_backend_before != "numpy":
-            raise ValueError("input site tensor backend ledger is inconsistent")
+            raise ValueError(
+                "input site tensor backend ledger is inconsistent"
+            )
         if row.state_dtype_before != "complex128":
             raise ValueError("input site tensor dtype ledger is inconsistent")
     rebuilt_ledger = PEPOConstructionLedger.from_site_tensors(
@@ -504,21 +577,76 @@ def validate_lowering_against_peps(
             detail="completed PEPS bond exceeds resource guard",
             stage=validation_stage,
         )
+        pepo_factor = _require_positive_integer(
+            row.pepo_rank_factor,
+            name="PEPO rank factor",
+        )
+        if pepo_factor != expected_operator_bond:
+            raise ValueError("PEPO rank factor disagrees with routed tree")
+        refactor_factor = _require_positive_integer(
+            row.refactor_operator_schmidt_factor,
+            name="refactor operator-Schmidt factor",
+        )
+        if refactor_factor != 1:
+            raise ValueError(
+                "tree PEPO lowering cannot report a nonidentity refactor"
+            )
         expected_prior = expected_prior_products[key]
-        if row.routed_rank_product_before != expected_prior:
+        pepo_before = _require_positive_integer(
+            row.routed_rank_product_before,
+            name="PEPO rank product before",
+        )
+        if pepo_before != expected_prior:
             raise ValueError(
                 "routed-rank product ledger disagrees with caller prior"
             )
-        expected_product = row.routed_rank_product_before * (
-            expected_operator_bond if row.routed else 1
+        pepo_after = _require_positive_integer(
+            row.routed_rank_product_after,
+            name="PEPO rank product after",
         )
-        if row.routed_rank_product_after != expected_product:
+        if pepo_after != pepo_before * pepo_factor:
             raise ValueError("routed-rank product ledger is inconsistent")
+        expected_refactor_prior = expected_refactor_products[key]
+        refactor_before = _require_positive_integer(
+            row.refactor_operator_schmidt_product_before,
+            name="refactor operator-Schmidt product before",
+        )
+        if refactor_before != expected_refactor_prior:
+            raise ValueError(
+                "refactor product ledger disagrees with caller prior"
+            )
+        refactor_after = _require_positive_integer(
+            row.refactor_operator_schmidt_product_after,
+            name="refactor operator-Schmidt product after",
+        )
+        if refactor_after != refactor_before * refactor_factor:
+            raise ValueError("refactor product ledger is inconsistent")
+        total_before = _require_positive_integer(
+            row.total_bond_growth_product_before,
+            name="total bond-growth product before",
+        )
+        if total_before != pepo_before * refactor_before:
+            raise ValueError("total bond-growth prior is inconsistent")
+        total_after = _require_positive_integer(
+            row.total_bond_growth_product_after,
+            name="total bond-growth product after",
+        )
+        if total_after != total_before * pepo_factor * refactor_factor:
+            raise ValueError("total bond-growth product is inconsistent")
+        if total_after != pepo_after * refactor_after:
+            raise ValueError("split and total bond-growth ledgers disagree")
         _enforce_resource_guard(
             metric="max_routed_rank_product",
-            predicted=row.routed_rank_product_after,
+            predicted=pepo_after,
             limit=expected_resource_limits.max_routed_rank_product,
             detail="completed routed-rank product exceeds resource guard",
+            stage=validation_stage,
+        )
+        _enforce_resource_guard(
+            metric="max_total_bond_growth_product",
+            predicted=total_after,
+            limit=expected_resource_limits.max_total_bond_growth_product,
+            detail="completed total bond-growth product exceeds resource guard",
             stage=validation_stage,
         )
         actual_gauge = gauges.get(bond)
@@ -547,7 +675,10 @@ def validate_lowering_against_peps(
             )
             if not np.array_equal(actual_gauge, expected_gauge_after):
                 raise ValueError("gauge values violate exact lowering rule")
-        elif row.gauge_size_before is not None or row.gauge_size_after is not None:
+        elif (
+            row.gauge_size_before is not None
+            or row.gauge_size_after is not None
+        ):
             raise ValueError("absent gauge must have absent size metadata")
         if row.compressed:
             raise ValueError("exact tree lowering cannot report compression")
@@ -586,6 +717,7 @@ def lower_pauli_sum_into_raw_peps(
     max_local_operator_elements=DEFAULT_MAX_LOCAL_OPERATOR_ELEMENTS,
     resource_limits: GCAPEPSResourceLimits | None = None,
     routed_rank_products=None,
+    refactor_operator_schmidt_products=None,
 ) -> TreePEPOLowering:
     """Mutate an owned raw gauged PEPS by one exact coherent operator sum.
 
@@ -636,9 +768,7 @@ def lower_pauli_sum_into_raw_peps(
         graph_edges
     ):
         raise ValueError("declared graph edges do not match the PEPS graph")
-    dependence_sites = tuple(
-        sites[qubit] for qubit in operator.dependence_set
-    )
+    dependence_sites = tuple(sites[qubit] for qubit in operator.dependence_set)
     tree = deterministic_routing_tree(
         sites=sites,
         graph_edges=graph_edges,
@@ -667,14 +797,28 @@ def lower_pauli_sum_into_raw_peps(
         routed_rank_products=routed_rank_products,
         graph_edges=graph_edges,
     )
+    prior_refactor_products = _normalize_refactor_operator_schmidt_products(
+        refactor_operator_schmidt_products=(
+            refactor_operator_schmidt_products
+        ),
+        graph_edges=graph_edges,
+    )
     edge_predictions = {}
     for site_edge in normalized_edges:
         key = _edge_key(*site_edge)
         routed = key in tree_edge_keys
         operator_bond = rank if routed else 1
         predicted_bond = before_dimensions[key] * operator_bond
+        pepo_factor = operator_bond
+        refactor_factor = 1
         product_before = prior_rank_products[key]
-        product_after = product_before * operator_bond
+        product_after = product_before * pepo_factor
+        refactor_product_before = prior_refactor_products[key]
+        refactor_product_after = refactor_product_before * refactor_factor
+        total_product_before = product_before * refactor_product_before
+        total_product_after = (
+            total_product_before * pepo_factor * refactor_factor
+        )
         _enforce_resource_guard(
             metric="max_predicted_bond_dimension",
             predicted=predicted_bond,
@@ -687,11 +831,23 @@ def lower_pauli_sum_into_raw_peps(
             limit=limits.max_routed_rank_product,
             detail="routed-rank product exceeds resource guard",
         )
+        _enforce_resource_guard(
+            metric="max_total_bond_growth_product",
+            predicted=total_product_after,
+            limit=limits.max_total_bond_growth_product,
+            detail="total bond-growth product exceeds resource guard",
+        )
         edge_predictions[key] = (
             operator_bond,
             predicted_bond,
+            pepo_factor,
+            refactor_factor,
             product_before,
             product_after,
+            refactor_product_before,
+            refactor_product_after,
+            total_product_before,
+            total_product_after,
         )
 
     incident_edges = {site: [] for site in sites}
@@ -712,8 +868,7 @@ def lower_pauli_sum_into_raw_peps(
         if site not in tree_vertices:
             code = canonical_terms[0].word.codes[qubit]
             if any(
-                term.word.codes[qubit] != code
-                for term in canonical_terms[1:]
+                term.word.codes[qubit] != code for term in canonical_terms[1:]
             ):
                 raise ValueError(
                     "routing tree omits a dependent operator site"
@@ -761,8 +916,7 @@ def lower_pauli_sum_into_raw_peps(
     )
 
     route_indices = {
-        _edge_key(*edge): rand_uuid("_GCAPEPS_TERM")
-        for edge in tree.edges
+        _edge_key(*edge): rand_uuid("_GCAPEPS_TERM") for edge in tree.edges
     }
     incident = {
         site: tuple(
@@ -771,9 +925,7 @@ def lower_pauli_sum_into_raw_peps(
         )
         for site in sites
     }
-    gauges_before = {
-        index: value.copy() for index, value in gauges.items()
-    }
+    gauges_before = {index: value.copy() for index, value in gauges.items()}
     new_tensors = {}
     plans_by_site = {plan.site: plan for plan in site_plans}
     for qubit, site in enumerate(sites):
@@ -861,8 +1013,7 @@ def lower_pauli_sum_into_raw_peps(
                 ),
                 state_elements_before=plan.state_elements_before,
                 state_payload_bytes_before=(
-                    plan.state_elements_before
-                    * COMPLEX128_BYTES_PER_ELEMENT
+                    plan.state_elements_before * COMPLEX128_BYTES_PER_ELEMENT
                 ),
                 predicted_state_elements_after=(
                     plan.predicted_state_elements_after
@@ -899,8 +1050,14 @@ def lower_pauli_sum_into_raw_peps(
         (
             operator_bond,
             expected,
+            pepo_factor,
+            refactor_factor,
             product_before,
             product_after,
+            refactor_product_before,
+            refactor_product_after,
+            total_product_before,
+            total_product_after,
         ) = edge_predictions[key]
         after = int(psi.bond_size(*site_edge))
         if after != expected:
@@ -939,9 +1096,7 @@ def lower_pauli_sum_into_raw_peps(
         edge_bonds.append(
             EdgeBondUpdate(
                 site_edge=site_edge,
-                qubit_edge=tuple(
-                    site_to_qubit[site] for site in site_edge
-                ),
+                qubit_edge=tuple(site_to_qubit[site] for site in site_edge),
                 bond_index=bond,
                 routed=routed,
                 state_bond_before=before,
@@ -957,10 +1112,18 @@ def lower_pauli_sum_into_raw_peps(
                     None if gauge_before is None else int(gauge_before.size)
                 ),
                 gauge_size_after=(
-                    None
-                    if gauge_after is None
-                    else int(gauge_after.size)
+                    None if gauge_after is None else int(gauge_after.size)
                 ),
+                pepo_rank_factor=pepo_factor,
+                refactor_operator_schmidt_factor=refactor_factor,
+                refactor_operator_schmidt_product_before=(
+                    refactor_product_before
+                ),
+                refactor_operator_schmidt_product_after=(
+                    refactor_product_after
+                ),
+                total_bond_growth_product_before=total_product_before,
+                total_bond_growth_product_after=total_product_after,
             )
         )
 
@@ -986,6 +1149,7 @@ def lower_pauli_sum_into_raw_peps(
         expected_resource_limits=limits,
         expected_routed_rank_products=prior_rank_products,
         expected_gauges_before=gauges_before,
+        expected_refactor_operator_schmidt_products=(prior_refactor_products),
     )
     psi.check()
     return lowering

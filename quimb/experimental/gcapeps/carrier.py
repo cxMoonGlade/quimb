@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -36,6 +36,32 @@ class UnsupportedResidualOperation(CarrierStateError):
     """Raised when an operation needs an unimplemented lowerer."""
 
 
+DENSE_OPERATOR_ACTION_MAX_QUBITS = 10
+_DENSE_OPERATOR_ACTION_EPS_MULTIPLIER = 512
+
+
+@dataclass(frozen=True)
+class DenseOperatorActionEvidence:
+    """Exact-small evidence for one operator action on the current state."""
+
+    max_qubits: int
+    qubit_count: int
+    checked: bool
+    status: str
+    reference_method: str
+    maximum_amplitude_error: float | None
+    state_vector_l2_error: float | None
+    coefficient_l1_norm: float | None
+    maximum_amplitude_backward_scale: float | None
+    state_vector_l2_backward_scale: float | None
+    allowed_maximum_amplitude_error: float | None
+    allowed_state_vector_l2_error: float | None
+    tolerance_formula: str
+    precision_dtype: str = "complex128"
+    independence_class: str = "same_ir_not_an_independent_oracle"
+    epistemic_class: str = "numerical_only_exact_small_state_action_check"
+
+
 @dataclass(frozen=True)
 class ResidualUpdate:
     """Value-level provenance for one residual carrier update."""
@@ -63,6 +89,10 @@ class ResidualUpdate:
     nonzero_validation: str | None = None
     contraction_optimize: object | None = None
     resource_ledger: PEPOConstructionLedger | None = None
+    dense_operator_action: DenseOperatorActionEvidence | None = field(
+        default=None,
+        kw_only=True,
+    )
     precision_dtype: str = "complex128"
     array_backend: str = "numpy"
     gauge_certification: str | None = None
@@ -128,6 +158,154 @@ def _finite_real_scalar(value, *, name: str) -> float:
     return float(scalar.real)
 
 
+def _dense_circuit_vector(*, circuit, sites, optimize) -> np.ndarray:
+    psi = circuit.psi
+    physical_inds = tuple(psi.site_ind(site) for site in sites)
+    vector = np.asarray(
+        psi.to_dense(
+            physical_inds,
+            to_qarray=False,
+            to_ket=False,
+            optimize=optimize,
+        )
+    ).reshape(-1)
+    if vector.dtype != np.dtype(np.complex128):
+        raise TypeError(
+            "dense carrier vector dtype must be complex128, "
+            f"got {vector.dtype}"
+        )
+    if vector.size != 1 << len(sites):
+        raise CarrierStateError("dense carrier vector has the wrong width")
+    if not np.isfinite(vector).all():
+        raise CarrierStateError("dense carrier vector is non-finite")
+    return vector.copy()
+
+
+def _stable_l2_norm(vector: np.ndarray) -> float:
+    scale = float(np.max(np.abs(vector)))
+    if scale == 0.0:
+        return 0.0
+    normalized = vector / scale
+    value = scale * float(np.sqrt(np.sum(np.abs(normalized) ** 2)))
+    if not math.isfinite(value):
+        raise CarrierStateError("dense operator-action error is non-finite")
+    return value
+
+
+def _dense_operator_action_evidence(
+    *,
+    circuit_after,
+    operator: CoherentPauliSum,
+    before_vector: np.ndarray | None,
+    sites,
+    optimize,
+) -> DenseOperatorActionEvidence:
+    qubit_count = len(sites)
+    method = (
+        "same_ir_dense_operator_matrix_times_pre_lowering_dense_peps_vector"
+    )
+    formula = (
+        "max:512*eps*k*sum_abs_coeff*max_abs(before);"
+        "l2:512*eps*k*sum_abs_coeff*l2(before);"
+        "k=max(1,qubit_count,active_term_count)"
+    )
+    if qubit_count > DENSE_OPERATOR_ACTION_MAX_QUBITS:
+        if before_vector is not None:
+            raise CarrierStateError(
+                "dense audit input exists above the exact-small ceiling"
+            )
+        return DenseOperatorActionEvidence(
+            max_qubits=DENSE_OPERATOR_ACTION_MAX_QUBITS,
+            qubit_count=qubit_count,
+            checked=False,
+            status="not_checked_above_exact_small_ceiling",
+            reference_method=method,
+            maximum_amplitude_error=None,
+            state_vector_l2_error=None,
+            coefficient_l1_norm=None,
+            maximum_amplitude_backward_scale=None,
+            state_vector_l2_backward_scale=None,
+            allowed_maximum_amplitude_error=None,
+            allowed_state_vector_l2_error=None,
+            tolerance_formula=formula,
+        )
+    if before_vector is None:
+        raise CarrierStateError(
+            "dense audit input is missing below the ceiling"
+        )
+    canonical_terms = operator.require_nonzero()
+    try:
+        coefficient_l1_norm = math.fsum(
+            abs(term.coefficient) for term in canonical_terms
+        )
+    except OverflowError as exc:
+        raise CarrierStateError(
+            "dense operator-action coefficient scale overflowed"
+        ) from exc
+    maximum_amplitude_backward_scale = coefficient_l1_norm * float(
+        np.max(np.abs(before_vector))
+    )
+    state_vector_l2_backward_scale = coefficient_l1_norm * _stable_l2_norm(
+        before_vector
+    )
+    if not math.isfinite(
+        maximum_amplitude_backward_scale
+    ) or not math.isfinite(state_vector_l2_backward_scale):
+        raise CarrierStateError(
+            "dense operator-action backward-error scale is non-finite"
+        )
+    dense_operator = operator.to_dense(
+        max_qubits=DENSE_OPERATOR_ACTION_MAX_QUBITS
+    )
+    reference = dense_operator @ before_vector
+    candidate = _dense_circuit_vector(
+        circuit=circuit_after,
+        sites=sites,
+        optimize=optimize,
+    )
+    if reference.dtype != np.dtype(np.complex128):
+        raise TypeError("dense operator reference dtype must be complex128")
+    if not np.isfinite(reference).all():
+        raise CarrierStateError("dense operator reference is non-finite")
+    difference = candidate - reference
+    maximum_error = float(np.max(np.abs(difference)))
+    l2_error = _stable_l2_norm(difference)
+    multiplier = _DENSE_OPERATOR_ACTION_EPS_MULTIPLIER * max(
+        1,
+        qubit_count,
+        len(canonical_terms),
+    )
+    allowed_maximum_error = float(
+        np.finfo(np.float64).eps
+        * multiplier
+        * maximum_amplitude_backward_scale
+    )
+    allowed_l2_error = float(
+        np.finfo(np.float64).eps * multiplier * state_vector_l2_backward_scale
+    )
+    if maximum_error > allowed_maximum_error or l2_error > allowed_l2_error:
+        raise CarrierStateError(
+            "dense operator-action audit failed: "
+            f"max_error={maximum_error}, allowed={allowed_maximum_error}, "
+            f"l2_error={l2_error}, allowed_l2={allowed_l2_error}"
+        )
+    return DenseOperatorActionEvidence(
+        max_qubits=DENSE_OPERATOR_ACTION_MAX_QUBITS,
+        qubit_count=qubit_count,
+        checked=True,
+        status="passed_exact_small_dense_operator_action",
+        reference_method=method,
+        maximum_amplitude_error=maximum_error,
+        state_vector_l2_error=l2_error,
+        coefficient_l1_norm=coefficient_l1_norm,
+        maximum_amplitude_backward_scale=(maximum_amplitude_backward_scale),
+        state_vector_l2_backward_scale=state_vector_l2_backward_scale,
+        allowed_maximum_amplitude_error=allowed_maximum_error,
+        allowed_state_vector_l2_error=allowed_l2_error,
+        tolerance_formula=formula,
+    )
+
+
 class QuimbPEPSCarrier:
     """Persistent PEPS residual backed by ``CircuitPEPSSimpleUpdate``.
 
@@ -184,7 +362,8 @@ class QuimbPEPSCarrier:
         self._sites = sites
         self._contraction_optimize = contraction_optimize
         self._resource_limits = resource_limits
-        self._routed_rank_products = {
+        self._routed_rank_products = {tuple(edge): 1 for edge in circuit.edges}
+        self._refactor_operator_schmidt_products = {
             tuple(edge): 1 for edge in circuit.edges
         }
         self._revision = 0
@@ -198,6 +377,7 @@ class QuimbPEPSCarrier:
         contraction_optimize,
         resource_limits,
         routed_rank_products,
+        refactor_operator_schmidt_products,
         revision,
     ) -> "QuimbPEPSCarrier":
         out = object.__new__(cls)
@@ -206,6 +386,9 @@ class QuimbPEPSCarrier:
         out._contraction_optimize = contraction_optimize
         out._resource_limits = resource_limits
         out._routed_rank_products = dict(routed_rank_products)
+        out._refactor_operator_schmidt_products = dict(
+            refactor_operator_schmidt_products
+        )
         out._revision = revision
         return out
 
@@ -269,9 +452,35 @@ class QuimbPEPSCarrier:
     def routed_rank_products(
         self,
     ) -> tuple[tuple[tuple[object, object], int], ...]:
-        """Per-edge products of adapter-routed ranks since construction."""
+        """Per-edge PEPO-only products from Eq. (17)."""
 
         return tuple(self._routed_rank_products.items())
+
+    @property
+    def refactor_operator_schmidt_products(
+        self,
+    ) -> tuple[tuple[tuple[object, object], int], ...]:
+        """Per-edge cumulative refactor products, currently all one."""
+
+        return tuple(self._refactor_operator_schmidt_products.items())
+
+    @property
+    def total_bond_growth_products(
+        self,
+    ) -> tuple[tuple[tuple[object, object], int], ...]:
+        """Per-edge PEPO times refactor construction factors."""
+
+        refactor_by_edge = {
+            frozenset(edge): value
+            for edge, value in self._refactor_operator_schmidt_products.items()
+        }
+        return tuple(
+            (
+                edge,
+                pepo_product * refactor_by_edge[frozenset(edge)],
+            )
+            for edge, pepo_product in self._routed_rank_products.items()
+        )
 
     @property
     def circuit(self) -> CircuitPEPSSimpleUpdate:
@@ -298,6 +507,9 @@ class QuimbPEPSCarrier:
             contraction_optimize=self._contraction_optimize,
             resource_limits=self._resource_limits,
             routed_rank_products=self._routed_rank_products,
+            refactor_operator_schmidt_products=(
+                self._refactor_operator_schmidt_products
+            ),
             revision=self._revision,
         )
 
@@ -311,24 +523,11 @@ class QuimbPEPSCarrier:
             raise CarrierStateError(
                 f"dense audit guard {max_qubits} < {self.num_qubits}"
             )
-        psi = self._circuit.psi
-        physical_inds = tuple(psi.site_ind(site) for site in self._sites)
-        vector = np.asarray(
-            psi.to_dense(
-                physical_inds,
-                to_qarray=False,
-                to_ket=False,
-                optimize=self._contraction_optimize,
-            )
-        ).reshape(-1)
-        if vector.dtype != np.dtype(np.complex128):
-            raise TypeError(
-                "dense carrier vector dtype must be complex128, "
-                f"got {vector.dtype}"
-            )
-        if not np.isfinite(vector).all():
-            raise CarrierStateError("dense carrier vector is non-finite")
-        return vector.copy()
+        return _dense_circuit_vector(
+            circuit=self._circuit,
+            sites=self._sites,
+            optimize=self._contraction_optimize,
+        )
 
     def gauge_snapshot(self) -> dict[str, np.ndarray]:
         """Copy the current Vidal gauges for branch-isolation evidence."""
@@ -466,7 +665,20 @@ class QuimbPEPSCarrier:
 
         before = self.max_bond_dimension
         revision_before = self._revision
+        expected_routed_rank_products = dict(self._routed_rank_products)
+        expected_refactor_products = dict(
+            self._refactor_operator_schmidt_products
+        )
         candidate = _independent_circuit_copy(self._circuit)
+        dense_before_vector = (
+            _dense_circuit_vector(
+                circuit=candidate,
+                sites=self._sites,
+                optimize=self._contraction_optimize,
+            )
+            if self.num_qubits <= DENSE_OPERATOR_ACTION_MAX_QUBITS
+            else None
+        )
         expected_gauges_before = {
             index: value.copy() for index, value in candidate.gauges.items()
         }
@@ -477,11 +689,12 @@ class QuimbPEPSCarrier:
             site_order=self._sites,
             graph_edges=candidate.edges,
             resource_limits=self._resource_limits,
-            routed_rank_products=self._routed_rank_products,
+            routed_rank_products=dict(expected_routed_rank_products),
+            refactor_operator_schmidt_products=dict(
+                expected_refactor_products
+            ),
             convert_array=(
-                candidate._maybe_convert
-                if candidate.convert_eager
-                else None
+                candidate._maybe_convert if candidate.convert_eager else None
             ),
         )
         validate_lowering_against_peps(
@@ -491,8 +704,18 @@ class QuimbPEPSCarrier:
             expected_operator=operator,
             expected_site_order=self._sites,
             expected_resource_limits=self._resource_limits,
-            expected_routed_rank_products=self._routed_rank_products,
+            expected_routed_rank_products=expected_routed_rank_products,
             expected_gauges_before=expected_gauges_before,
+            expected_refactor_operator_schmidt_products=(
+                expected_refactor_products
+            ),
+        )
+        dense_operator_action = _dense_operator_action_evidence(
+            circuit_after=candidate,
+            operator=operator,
+            before_vector=dense_before_vector,
+            sites=self._sites,
+            optimize=self._contraction_optimize,
         )
         if nonzero_certificate is None:
             candidate_norm = _finite_real_scalar(
@@ -547,6 +770,7 @@ class QuimbPEPSCarrier:
                 else None
             ),
             resource_ledger=lowering.resource_ledger,
+            dense_operator_action=dense_operator_action,
             gauge_certification="representation_only",
             gauge_reconditioned=False,
             gauge_finite=True,
@@ -557,6 +781,9 @@ class QuimbPEPSCarrier:
         )
         self._circuit = candidate
         self._routed_rank_products = lowering.routed_rank_products_after
+        self._refactor_operator_schmidt_products = (
+            lowering.refactor_operator_schmidt_products_after
+        )
         self._revision = revision_after
         return update
 
@@ -646,6 +873,9 @@ class QuimbPEPSCarrier:
             contraction_optimize=self._contraction_optimize,
             resource_limits=self._resource_limits,
             routed_rank_products=self._routed_rank_products,
+            refactor_operator_schmidt_products=(
+                self._refactor_operator_schmidt_products
+            ),
             revision=self._revision + 1,
         )
         evidence = BranchEvidence(
@@ -690,10 +920,6 @@ class QuimbPEPSCarrier:
             _finite_real_scalar(density[1, 1], name="outcome-1 mass"),
         )
         return (
-            self._measure_reset_z(
-                qubit, 0, masses[0], parent_norm
-            ),
-            self._measure_reset_z(
-                qubit, 1, masses[1], parent_norm
-            ),
+            self._measure_reset_z(qubit, 0, masses[0], parent_norm),
+            self._measure_reset_z(qubit, 1, masses[1], parent_norm),
         )

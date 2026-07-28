@@ -3,7 +3,6 @@ import pytest
 from numpy.testing import assert_allclose
 
 import quimb.tensor as qtn
-
 from quimb.experimental.gcapeps import (
     CoherentPauliSum,
     CoherentPauliTerm,
@@ -91,6 +90,8 @@ def test_public_rotation_builders_reject_f32_and_accept_f64(builder):
             assert result.active_term_count == 2
 
 
+@pytest.mark.gcapeps_clause("corollary1_eq16")
+@pytest.mark.gcapeps_clause("corollary2_eq17")
 def test_carrier_records_resources_and_accumulates_routed_rank_products():
     carrier = QuimbPEPSCarrier(
         _zero_circuit(((0, 1), (0, 2), (1, 3), (2, 3))),
@@ -102,6 +103,9 @@ def test_carrier_records_resources_and_accumulates_routed_rank_products():
 
     first = carrier.apply_pauli_rotation(word, 0.31)
     products_after_first = dict(carrier.routed_rank_products)
+    refactor_products_after_first = dict(
+        carrier.refactor_operator_schmidt_products
+    )
     second = carrier.apply_pauli_rotation(word, -0.17)
 
     assert first.resource_ledger is not None
@@ -116,20 +120,35 @@ def test_carrier_records_resources_and_accumulates_routed_rank_products():
     assert first.compression_applied is False
     assert first.smudging_applied is False
     assert first.approximate_contraction_applied is False
+    assert first.dense_operator_action.checked
+    assert first.dense_operator_action.max_qubits == 10
     assert first.resource_ledger.state_elements_after_total == sum(
-        row.state_elements_after
-        for row in first.resource_ledger.site_tensors
+        row.state_elements_after for row in first.resource_ledger.site_tensors
     )
     for row in second.edge_bonds:
-        assert row.routed_rank_product_before == products_after_first[
-            row.site_edge
-        ]
-        expected = (
-            2 * row.routed_rank_product_before
-            if row.routed
-            else row.routed_rank_product_before
+        assert (
+            row.routed_rank_product_before
+            == products_after_first[row.site_edge]
         )
+        assert row.pepo_rank_factor == (2 if row.routed else 1)
+        assert row.refactor_operator_schmidt_factor == 1
+        assert (
+            row.refactor_operator_schmidt_product_before
+            == (refactor_products_after_first[row.site_edge])
+        )
+        assert row.refactor_operator_schmidt_product_after == 1
+        expected = row.routed_rank_product_before * row.pepo_rank_factor
         assert row.routed_rank_product_after == expected
+        assert row.total_bond_growth_product_before == (
+            row.routed_rank_product_before
+        )
+        assert row.total_bond_growth_product_after == expected
+    assert dict(carrier.refactor_operator_schmidt_products) == {
+        edge: 1 for edge, _ in carrier.routed_rank_products
+    }
+    assert dict(carrier.total_bond_growth_products) == dict(
+        carrier.routed_rank_products
+    )
 
 
 def test_carrier_rank_product_guard_refuses_second_update_atomically():
@@ -144,6 +163,8 @@ def test_carrier_rank_product_guard_refuses_second_update_atomically():
     before = carrier.state_vector()
     revision_before = carrier.residual_revision
     products_before = carrier.routed_rank_products
+    refactor_products_before = carrier.refactor_operator_schmidt_products
+    total_products_before = carrier.total_bond_growth_products
     gauges_before = carrier.gauge_snapshot()
 
     with pytest.raises(PEPOResourceError) as caught:
@@ -152,11 +173,58 @@ def test_carrier_rank_product_guard_refuses_second_update_atomically():
     assert caught.value.metric == "max_routed_rank_product"
     assert carrier.residual_revision == revision_before
     assert carrier.routed_rank_products == products_before
+    assert (
+        carrier.refactor_operator_schmidt_products == refactor_products_before
+    )
+    assert carrier.total_bond_growth_products == total_products_before
     assert_allclose(carrier.state_vector(), before, atol=0.0)
     gauges_after = carrier.gauge_snapshot()
     assert set(gauges_after) == set(gauges_before)
     for index, gauge in gauges_before.items():
         assert_allclose(gauges_after[index], gauge, atol=0.0)
+
+
+def test_split_growth_ledgers_survive_copy_and_measurement_children():
+    carrier = QuimbPEPSCarrier(_zero_circuit(((0, 1), (0, 2), (1, 3), (2, 3))))
+    carrier.apply_pauli_rotation(
+        QubitPauliWord.from_labels("XIZI"),
+        0.31,
+    )
+    expected_pepo = carrier.routed_rank_products
+    expected_refactor = carrier.refactor_operator_schmidt_products
+    expected_total = carrier.total_bond_growth_products
+
+    copied = carrier.copy()
+    branches = carrier.fork_measure_reset_z(0)
+
+    assert copied.routed_rank_products == expected_pepo
+    assert copied.refactor_operator_schmidt_products == expected_refactor
+    assert copied.total_bond_growth_products == expected_total
+    assert all(branch.carrier is not None for branch in branches)
+    for branch in branches:
+        assert branch.carrier.routed_rank_products == expected_pepo
+        assert (
+            branch.carrier.refactor_operator_schmidt_products
+            == expected_refactor
+        )
+        assert branch.carrier.total_bond_growth_products == expected_total
+
+
+def test_routed_lowering_records_unchecked_semantics_above_dense_ceiling():
+    edges = tuple((index, index + 1) for index in range(10))
+    carrier = QuimbPEPSCarrier(_zero_circuit(edges))
+    word = QubitPauliWord.from_labels("X" + "I" * 9 + "X")
+
+    update = carrier.apply_pauli_rotation(word, 0.17)
+
+    assert update.dense_operator_action.max_qubits == 10
+    assert update.dense_operator_action.qubit_count == 11
+    assert update.dense_operator_action.checked is False
+    assert (
+        update.dense_operator_action.status
+        == "not_checked_above_exact_small_ceiling"
+    )
+    assert update.dense_operator_action.maximum_amplitude_error is None
 
 
 def test_circuit_snapshot_deep_copies_tensor_data_and_cache():

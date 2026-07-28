@@ -5,17 +5,16 @@ import pytest
 import stim
 from numpy.testing import assert_allclose
 
-import quimb.tensor as qtn
 import quimb.experimental.gcapeps.carrier as carrier_module
 import quimb.experimental.gcapeps.pepo as pepo_module
-
+import quimb.tensor as qtn
 from quimb.experimental.gcapeps import (
-    CarrierStateError,
     COMPLEX128_BYTES_PER_ELEMENT,
+    CarrierStateError,
     CoherentPauliSum,
     CoherentPauliTerm,
-    GCAPEPSState,
     GCAPEPSResourceLimits,
+    GCAPEPSState,
     PEPOResourceError,
     QubitPauliWord,
     QuimbPEPSCarrier,
@@ -29,6 +28,7 @@ from quimb.experimental.gcapeps.pepo import (
     lower_pauli_sum_into_raw_peps,
     validate_lowering_against_peps,
 )
+
 SQUARE_EDGES = (
     (0, 1),
     (0, 2),
@@ -128,6 +128,32 @@ def _raw_peps_vector(psi, gauges, site_order):
     ).reshape(-1)
 
 
+@pytest.mark.gcapeps_clause("lemma3_operator_equality")
+def test_exact_small_basis_reconstruction_matches_dense_operator():
+    operator = _operator(
+        (
+            (0.8 + 0.1j, "II", 1.0),
+            (0.2 - 0.05j, "XI", 1.0),
+            (-0.17j, "YZ", 1.0),
+        )
+    )
+    columns = []
+    for basis_index in range(4):
+        circuit = _circuit(((0, 1),))
+        for qubit in range(2):
+            if basis_index & (1 << (1 - qubit)):
+                circuit.apply_gate("X", qubit)
+        carrier = QuimbPEPSCarrier(circuit)
+        carrier.apply_coherent_pauli_sum(operator)
+        columns.append(carrier.state_vector())
+
+    implemented = np.column_stack(columns)
+
+    assert_allclose(implemented, operator.to_dense(), atol=2e-12)
+
+
+@pytest.mark.gcapeps_clause("lemma3_rank1")
+@pytest.mark.gcapeps_clause("lemma3_repair3")
 def test_identity_scalar_keeps_every_bond_and_preserves_norm_change():
     circuit = _circuit(SQUARE_EDGES)
     circuit.apply_gates([("H", 0), ("CNOT", 0, 1)])
@@ -148,12 +174,23 @@ def test_identity_scalar_keeps_every_bond_and_preserves_norm_change():
     assert update.nonzero_validation == "full_overlap_exact"
     assert update.contraction_optimize == "auto-hq"
     assert update.candidate_norm_squared is not None
+    assert update.dense_operator_action.checked
+    assert (
+        update.dense_operator_action.status
+        == "passed_exact_small_dense_operator_action"
+    )
+    assert (
+        update.dense_operator_action.maximum_amplitude_error
+        <= update.dense_operator_action.allowed_maximum_amplitude_error
+    )
     assert all(
         row.state_bond_after == row.state_bond_before
         for row in update.edge_bonds
     )
 
 
+@pytest.mark.gcapeps_clause("lemma3_tree_validity")
+@pytest.mark.gcapeps_clause("lemma3_repair1")
 def test_common_nonidentity_factor_survives_identity_routing_vertices():
     carrier = QuimbPEPSCarrier(_circuit(RECTANGLE_EDGES))
     before = carrier.state_vector()
@@ -183,6 +220,10 @@ def test_common_nonidentity_factor_survives_identity_routing_vertices():
             assert row.state_bond_after == row.state_bond_before
 
 
+@pytest.mark.gcapeps_clause("lemma3_repair2")
+@pytest.mark.gcapeps_clause("lemma3_eq9")
+@pytest.mark.gcapeps_clause("lemma4_eq11")
+@pytest.mark.gcapeps_clause("theorem1_eq13")
 def test_three_term_plaquette_grows_only_a_spanning_tree():
     circuit = _circuit(SQUARE_EDGES)
     circuit.apply_gates(
@@ -217,6 +258,8 @@ def test_three_term_plaquette_grows_only_a_spanning_tree():
     for edge in update.routing_tree_edges:
         row = rows[frozenset(edge)]
         assert row.state_bond_after == 3 * row.state_bond_before
+        assert row.pepo_rank_factor == 3
+        assert row.refactor_operator_schmidt_factor == 1
 
 
 def test_debug_global_sum_matches_state_but_grows_every_graph_edge():
@@ -272,6 +315,47 @@ def test_tiny_nonzero_term_is_not_reclassified_as_structural_zero():
     for row in update.edge_bonds:
         expected = 2 if row.routed else 1
         assert row.operator_bond == expected
+
+
+def test_dense_operator_action_tolerance_handles_near_zero_cancellation():
+    a = 0.312345678901234 + 0.234567890123456j
+    b = np.sqrt(1.0 - abs(a) ** 2) * np.exp(0.73123456789j)
+    unitary = np.asarray(
+        [[a, -np.conj(b)], [b, np.conj(a)]],
+        dtype=np.complex128,
+    )
+    circuit = _circuit(((0, 1),))
+    circuit.apply_gate(qtn.Gate.from_raw(unitary, qubits=[0]))
+    orthogonal = np.asarray([-np.conj(b), np.conj(a)])
+    projector = np.outer(orthogonal, np.conj(orthogonal))
+    terms = (
+        (
+            complex((projector[0, 0] + projector[1, 1]) / 2 + 1e-16),
+            "II",
+            1.0,
+        ),
+        (complex((projector[0, 1] + projector[1, 0]) / 2), "XI", 1.0),
+        (
+            complex((projector[1, 0] - projector[0, 1]) / (2.0j)),
+            "YI",
+            1.0,
+        ),
+        (complex((projector[0, 0] - projector[1, 1]) / 2), "ZI", 1.0),
+    )
+    carrier = QuimbPEPSCarrier(circuit)
+
+    update = carrier.apply_coherent_pauli_sum(_operator(terms))
+
+    evidence = update.dense_operator_action
+    assert evidence.checked
+    assert evidence.independence_class == "same_ir_not_an_independent_oracle"
+    assert evidence.coefficient_l1_norm > 0.0
+    assert evidence.maximum_amplitude_backward_scale > (
+        evidence.maximum_amplitude_error
+    )
+    assert evidence.maximum_amplitude_error <= (
+        evidence.allowed_maximum_amplitude_error
+    )
 
 
 def test_exact_duplicate_cancellation_fails_before_parent_mutation():
@@ -456,6 +540,103 @@ def test_global_bond_growth_mutant_is_dense_correct_but_rejected(
     assert carrier.residual_revision == 0
 
 
+def test_bond_correct_amplitude_mutant_fails_dense_operator_action(
+    monkeypatch,
+):
+    real_lower = carrier_module.lower_pauli_sum_into_raw_peps
+
+    def corrupt_lowering(**kwargs):
+        lowering = real_lower(**kwargs)
+        tensor = kwargs["psi"][kwargs["site_order"][0]]
+        damaged = tensor.data.copy()
+        damaged.reshape(-1)[0] += 0.125 + 0.25j
+        tensor.modify(data=damaged)
+        return lowering
+
+    monkeypatch.setattr(
+        carrier_module,
+        "lower_pauli_sum_into_raw_peps",
+        corrupt_lowering,
+    )
+    carrier = QuimbPEPSCarrier(_circuit(SQUARE_EDGES))
+    parent = carrier.state_vector()
+    operator = _operator(
+        (
+            (0.7, "IIII", 1.0),
+            (0.2j, "XIZI", 1.0),
+        )
+    )
+
+    with pytest.raises(
+        CarrierStateError,
+        match="dense operator-action audit failed",
+    ):
+        carrier.apply_coherent_pauli_sum(operator)
+
+    assert_allclose(carrier.state_vector(), parent, atol=0.0)
+    assert carrier.residual_revision == 0
+
+
+def test_lowerer_cannot_mutate_parent_growth_ledgers_before_raising(
+    monkeypatch,
+):
+    def mutate_then_raise(**kwargs):
+        edge = next(iter(kwargs["routed_rank_products"]))
+        kwargs["routed_rank_products"][edge] = 97
+        kwargs["refactor_operator_schmidt_products"][edge] = 89
+        raise RuntimeError("fault after caller-prior mutation")
+
+    monkeypatch.setattr(
+        carrier_module,
+        "lower_pauli_sum_into_raw_peps",
+        mutate_then_raise,
+    )
+    carrier = QuimbPEPSCarrier(_circuit(SQUARE_EDGES))
+    parent = carrier.state_vector()
+    pepo_before = carrier.routed_rank_products
+    refactor_before = carrier.refactor_operator_schmidt_products
+
+    with pytest.raises(RuntimeError, match="caller-prior mutation"):
+        carrier.apply_coherent_pauli_sum(
+            _operator(((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0)))
+        )
+
+    assert carrier.routed_rank_products == pepo_before
+    assert carrier.refactor_operator_schmidt_products == refactor_before
+    assert_allclose(carrier.state_vector(), parent, atol=0.0)
+    assert carrier.residual_revision == 0
+
+
+def test_lowerer_prior_mutation_cannot_rebind_validator(monkeypatch):
+    real_lower = carrier_module.lower_pauli_sum_into_raw_peps
+
+    def mutate_then_return(**kwargs):
+        edge = next(iter(kwargs["routed_rank_products"]))
+        kwargs["routed_rank_products"][edge] = 97
+        kwargs["refactor_operator_schmidt_products"][edge] = 89
+        return real_lower(**kwargs)
+
+    monkeypatch.setattr(
+        carrier_module,
+        "lower_pauli_sum_into_raw_peps",
+        mutate_then_return,
+    )
+    carrier = QuimbPEPSCarrier(_circuit(SQUARE_EDGES))
+    parent = carrier.state_vector()
+    pepo_before = carrier.routed_rank_products
+    refactor_before = carrier.refactor_operator_schmidt_products
+
+    with pytest.raises(ValueError, match="caller prior"):
+        carrier.apply_coherent_pauli_sum(
+            _operator(((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0)))
+        )
+
+    assert carrier.routed_rank_products == pepo_before
+    assert carrier.refactor_operator_schmidt_products == refactor_before
+    assert_allclose(carrier.state_vector(), parent, atol=0.0)
+    assert carrier.residual_revision == 0
+
+
 def test_custom_site_order_controls_axes_route_and_edge_ledger():
     edges = (
         (10, 11),
@@ -528,18 +709,44 @@ def test_nontrivial_gauges_extend_and_future_native_gates_remain_correct():
         assert_allclose(gauges_after[index], expected_gauge, atol=0.0)
 
     future = carrier.circuit
-    future.apply_gates(
-        [("H", 2), ("CNOT", 1, 3), ("CNOT", 2, 3)]
-    )
-    hadamard = (
-        np.asarray([[1.0, 1.0], [1.0, -1.0]], dtype=np.complex128)
-        / np.sqrt(2.0)
-    )
+    future.apply_gates([("H", 2), ("CNOT", 1, 3), ("CNOT", 2, 3)])
+    hadamard = np.asarray(
+        [[1.0, 1.0], [1.0, -1.0]], dtype=np.complex128
+    ) / np.sqrt(2.0)
     expected = _apply_one_site(expected, hadamard, 2, 4)
     expected = _apply_cnot(expected, 1, 3, 4)
     expected = _apply_cnot(expected, 2, 3, 4)
     continued = QuimbPEPSCarrier(future)
     assert_allclose(continued.state_vector(), expected, atol=5e-11)
+
+
+def test_routed_gauge_fusion_names_old_bond_then_term_label_layout():
+    circuit = _circuit(SQUARE_EDGES)
+    circuit.apply_gates([("H", 0), ("CNOT", 0, 1)])
+    routed_bond = circuit._psi.bond(0, 1)
+    assert circuit._psi.ind_size(routed_bond) == 2
+    gauge_before = np.asarray([2.0, 5.0], dtype=np.float64)
+    circuit.gauges[routed_bond] = gauge_before.copy()
+    carrier = QuimbPEPSCarrier(circuit)
+    operator = _operator(
+        (
+            (0.7, "IIII", 1.0),
+            (0.2j, "XIIZ", 1.0),
+        )
+    )
+
+    update = carrier.apply_coherent_pauli_sum(operator)
+
+    row = next(
+        row for row in update.edge_bonds if row.bond_index == routed_bond
+    )
+    assert row.routed
+    assert row.operator_bond == 2
+    actual = carrier.gauge_snapshot()[routed_bond]
+    old_bond_then_term_label = np.repeat(gauge_before, 2)
+    term_label_then_old_bond = np.tile(gauge_before, 2)
+    assert_allclose(actual, old_bond_then_term_label, atol=0.0)
+    assert not np.array_equal(actual, term_label_then_old_bond)
 
 
 def test_single_product_term_never_inflates_bonds():
@@ -566,10 +773,13 @@ def test_state_pulls_back_a_generic_sum_once_and_records_both_forms():
         QuimbPEPSCarrier(_circuit(((0, 1),))),
     )
     state.apply_clifford(stim.Circuit("H 0"))
-    physical_before = np.asarray(
-        state.frame.as_stim_tableau().to_unitary_matrix(endian="big"),
-        dtype=np.complex128,
-    ) @ state.carrier.state_vector()
+    physical_before = (
+        np.asarray(
+            state.frame.as_stim_tableau().to_unitary_matrix(endian="big"),
+            dtype=np.complex128,
+        )
+        @ state.carrier.state_vector()
+    )
     terms = (
         (0.6, "II", 1.0),
         (0.2j, "ZI", 1.0),
@@ -619,9 +829,7 @@ def test_convert_downgrade_fails_before_raw_peps_mutation():
         lower_pauli_sum_into_raw_peps(
             psi=circuit._psi,
             gauges=circuit.gauges,
-            operator=_operator(
-                ((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0))
-            ),
+            operator=_operator(((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0))),
             site_order=circuit.sites,
             graph_edges=circuit.edges,
             convert_array=lambda x: x.astype(np.complex64),
@@ -646,6 +854,7 @@ def test_construction_ledger_and_total_guard_are_exact_and_atomic(
         site_order=circuit.sites,
         graph_edges=circuit.edges,
         routed_rank_products={edge: 3 for edge in SQUARE_EDGES},
+        refactor_operator_schmidt_products={edge: 2 for edge in SQUARE_EDGES},
     )
     ledger = lowering.resource_ledger
     assert ledger.operator_elements_total == sum(
@@ -661,8 +870,25 @@ def test_construction_ledger_and_total_guard_are_exact_and_atomic(
         )
     for row in lowering.edge_bonds:
         assert row.predicted_state_bond_after == row.state_bond_after
-        expected_product = 6 if row.routed else 3
-        assert row.routed_rank_product_after == expected_product
+        expected_pepo_factor = 2 if row.routed else 1
+        expected_pepo_product = 6 if row.routed else 3
+        assert row.pepo_rank_factor == expected_pepo_factor
+        assert row.routed_rank_product_before == 3
+        assert row.routed_rank_product_after == expected_pepo_product
+        assert row.refactor_operator_schmidt_factor == 1
+        assert row.refactor_operator_schmidt_product_before == 2
+        assert row.refactor_operator_schmidt_product_after == 2
+        assert row.total_bond_growth_product_before == 6
+        assert row.total_bond_growth_product_after == (
+            expected_pepo_product * 2
+        )
+    assert lowering.refactor_operator_schmidt_products_after == {
+        row.site_edge: 2 for row in lowering.edge_bonds
+    }
+    assert lowering.total_bond_growth_products_after == {
+        row.site_edge: row.routed_rank_product_after * 2
+        for row in lowering.edge_bonds
+    }
 
     blocked = _circuit(SQUARE_EDGES)
     before = tuple(tensor.data.copy() for tensor in blocked._psi)
@@ -701,11 +927,49 @@ def test_construction_ledger_and_total_guard_are_exact_and_atomic(
             expected_operator=_operator(terms),
             expected_site_order=circuit.sites,
             expected_resource_limits=lowering.resource_ledger.limits,
-            expected_routed_rank_products={
-                edge: 3 for edge in SQUARE_EDGES
-            },
+            expected_routed_rank_products={edge: 3 for edge in SQUARE_EDGES},
             expected_gauges_before=gauges_before,
+            expected_refactor_operator_schmidt_products={
+                edge: 2 for edge in SQUARE_EDGES
+            },
         )
+
+
+def test_total_growth_guard_composes_pepo_and_prior_refactor_before_allocation(
+    monkeypatch,
+):
+    circuit = _circuit(SQUARE_EDGES)
+    before = tuple(tensor.data.copy() for tensor in circuit._psi)
+
+    def allocation_must_not_run(**kwargs):
+        raise AssertionError(
+            "operator allocation ran before total growth guard"
+        )
+
+    monkeypatch.setattr(
+        pepo_module,
+        "_local_pepo_block",
+        allocation_must_not_run,
+    )
+    with pytest.raises(PEPOResourceError) as caught:
+        lower_pauli_sum_into_raw_peps(
+            psi=circuit._psi,
+            gauges=circuit.gauges,
+            operator=_operator(((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0))),
+            site_order=circuit.sites,
+            graph_edges=circuit.edges,
+            resource_limits=GCAPEPSResourceLimits(
+                max_total_bond_growth_product=3,
+            ),
+            refactor_operator_schmidt_products={
+                edge: 2 for edge in SQUARE_EDGES
+            },
+        )
+
+    assert caught.value.metric == "max_total_bond_growth_product"
+    assert caught.value.predicted == 4
+    for tensor, expected in zip(circuit._psi, before, strict=True):
+        assert_allclose(tensor.data, expected, atol=0.0)
 
 
 @pytest.mark.parametrize(
@@ -717,6 +981,7 @@ def test_construction_ledger_and_total_guard_are_exact_and_atomic(
         ("max_total_candidate_tensor_elements", 11, 12),
         ("max_predicted_bond_dimension", 1, 2),
         ("max_routed_rank_product", 1, 2),
+        ("max_total_bond_growth_product", 1, 2),
     ),
 )
 def test_every_construction_resource_guard_refuses_before_allocation(
@@ -744,9 +1009,7 @@ def test_every_construction_resource_guard_refuses_before_allocation(
         lower_pauli_sum_into_raw_peps(
             psi=circuit._psi,
             gauges=circuit.gauges,
-            operator=_operator(
-                ((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0))
-            ),
+            operator=_operator(((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0))),
             site_order=circuit.sites,
             graph_edges=circuit.edges,
             resource_limits=limits,
@@ -773,6 +1036,13 @@ def test_every_construction_resource_guard_refuses_before_allocation(
         "gauge_value",
         "compressed",
         "rank_prior",
+        "pepo_factor",
+        "refactor_factor",
+        "refactor_prior",
+        "refactor_after",
+        "total_before",
+        "total_after",
+        "factor_bool",
         "degree",
         "operator_formula",
         "site_formula",
@@ -780,9 +1050,7 @@ def test_every_construction_resource_guard_refuses_before_allocation(
 )
 def test_lowering_validator_recomputes_construction_formulas(corruption):
     circuit = _circuit(SQUARE_EDGES)
-    operator = _operator(
-        ((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0))
-    )
+    operator = _operator(((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0)))
     if corruption == "gauge_value":
         for edge in SQUARE_EDGES:
             bond = circuit._psi.bond(*edge)
@@ -827,6 +1095,13 @@ def test_lowering_validator_recomputes_construction_formulas(corruption):
         "gauge_size",
         "compressed",
         "rank_prior",
+        "pepo_factor",
+        "refactor_factor",
+        "refactor_prior",
+        "refactor_after",
+        "total_before",
+        "total_after",
+        "factor_bool",
     ):
         row_index = (
             next(
@@ -834,7 +1109,17 @@ def test_lowering_validator_recomputes_construction_formulas(corruption):
                 for index, candidate in enumerate(lowering.edge_bonds)
                 if candidate.routed
             )
-            if corruption == "rank_prior"
+            if corruption
+            in {
+                "rank_prior",
+                "pepo_factor",
+                "refactor_factor",
+                "refactor_prior",
+                "refactor_after",
+                "total_before",
+                "total_after",
+                "factor_bool",
+            }
             else 0
         )
         row = lowering.edge_bonds[row_index]
@@ -858,12 +1143,47 @@ def test_lowering_validator_recomputes_construction_formulas(corruption):
             )
         elif corruption == "compressed":
             bad_row = replace(row, compressed=True)
-        else:
+        elif corruption == "rank_prior":
             bad_row = replace(
                 row,
                 routed_rank_product_before=2,
-                routed_rank_product_after=2 * row.operator_bond,
+                routed_rank_product_after=2 * row.pepo_rank_factor,
             )
+        elif corruption == "pepo_factor":
+            bad_row = replace(
+                row,
+                pepo_rank_factor=row.pepo_rank_factor + 1,
+            )
+        elif corruption == "refactor_factor":
+            bad_row = replace(
+                row,
+                refactor_operator_schmidt_factor=2,
+                refactor_operator_schmidt_product_after=2,
+                total_bond_growth_product_after=(
+                    2 * row.routed_rank_product_after
+                ),
+            )
+        elif corruption == "refactor_prior":
+            bad_row = replace(
+                row,
+                refactor_operator_schmidt_product_before=2,
+            )
+        elif corruption == "refactor_after":
+            bad_row = replace(
+                row,
+                refactor_operator_schmidt_product_after=2,
+            )
+        elif corruption == "total_before":
+            bad_row = replace(row, total_bond_growth_product_before=2)
+        elif corruption == "total_after":
+            bad_row = replace(
+                row,
+                total_bond_growth_product_after=(
+                    row.total_bond_growth_product_after + 1
+                ),
+            )
+        else:
+            bad_row = replace(row, refactor_operator_schmidt_factor=True)
         bad_edges = list(lowering.edge_bonds)
         bad_edges[row_index] = bad_row
         bad = replace(
@@ -907,14 +1227,13 @@ def test_lowering_validator_recomputes_construction_formulas(corruption):
             expected_resource_limits=lowering.resource_ledger.limits,
             expected_routed_rank_products=None,
             expected_gauges_before=gauges_before,
+            expected_refactor_operator_schmidt_products=None,
         )
 
 
 def test_lowering_validator_reenforces_declared_caller_limits():
     circuit = _circuit(SQUARE_EDGES)
-    operator = _operator(
-        ((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0))
-    )
+    operator = _operator(((0.7, "IIII", 1.0), (0.2j, "XIZI", 1.0)))
     gauges_before = {
         index: gauge.copy() for index, gauge in circuit.gauges.items()
     }
@@ -949,6 +1268,7 @@ def test_lowering_validator_reenforces_declared_caller_limits():
             expected_resource_limits=impossible_limits,
             expected_routed_rank_products=None,
             expected_gauges_before=gauges_before,
+            expected_refactor_operator_schmidt_products=None,
         )
 
     assert caught.value.metric == "max_local_operator_elements"

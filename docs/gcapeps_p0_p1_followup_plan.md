@@ -88,6 +88,8 @@ using them to claim efficiency:
   dependence set;
 - route root, route vertices, route edges, and off-tree edges;
 - per-edge state bond before and after, operator bond, and construction bound;
+- separate PEPO rank factor, refactor operator-Schmidt factor, PEPO-only
+  cumulative product, refactor cumulative product, and combined total product;
 - maximum bond before and after;
 - local operator element count and configured element limit;
 - total PEPS tensor elements and bytes before and after;
@@ -100,15 +102,23 @@ using them to claim efficiency:
 
 The implemented ledger additionally records per-site operator elements,
 state elements before/predicted/observed, logical complex128 payload bytes,
-and cumulative routed-rank products per edge. Successful updates explicitly
-record gauge finite status, conditioning as not evaluated, and false flags for
-compression, smudging, and approximate contraction. The validator independently
-recomputes route membership, bond growth, routed degree, local operator size,
-and candidate tensor growth, binds the caller-owned resource policy and prior
-per-edge routed-rank products, and binds the caller-owned pre-lowering gauge
-arrays to the exact routed rule \(g'_e=g_e\otimes\mathbf1_r\) and the exact
-off-tree identity rule rather than accepting size metadata or a
-self-consistent ledger.
+and three edge-resource accounts. `routed_rank_product_*` retains its Eq. (17)
+PEPO-only meaning; refactor operator-Schmidt products are separate; the total is
+their product. The current fork has no nonidentity refactor, so every new
+refactor factor is exactly one and does not claim Theorem-2 acceptance.
+Successful updates explicitly record gauge finite status, conditioning as not
+evaluated, and false flags for compression, smudging, and approximate
+contraction. The validator independently recomputes route membership, bond
+growth, routed degree, local operator size, candidate tensor growth, and each
+product identity, binds caller-owned resource policy and prior products, and
+binds the caller-owned pre-lowering gauge arrays to the exact routed rule
+\(g'_e=g_e\otimes\mathbf1_r\) and the exact off-tree identity rule rather than
+accepting size metadata or a self-consistent ledger. Every production tree
+lowering at most 10 qubits also records a phase- and scale-sensitive complete
+vector comparison for the dense operator action on the current residual state.
+Its coefficient-L1 and pre-state max/L2 backward scales remain stable under
+coherent cancellation. Above 10 it explicitly records that this state-action
+check was unavailable. It is not an independent operator-equality oracle.
 Contraction-path FLOPs, largest intermediate, peak live elements, elapsed time,
 and peak resident memory belong to the budgeted generic-nonunitary work in
 Section 4 and are not yet emitted.
