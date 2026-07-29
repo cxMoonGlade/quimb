@@ -336,7 +336,16 @@ Current focused gate:
 
 - 2x2 and 2x3 true-2D fixtures;
 - horizontal, vertical, loop, and disconnected pulled support;
-- dense state-action checks plus one exact-small full-basis reconstruction;
+- dense state-action checks plus three exact-small full-basis
+  reconstructions against an independently written test-side bitwise action;
+- a two-qubit baseline for ordinary operator equality;
+- a four-site fixture with a common nonidentity factor in `T \ W` and a
+  degree-two coefficient-bearing root for reviewed repairs 1 and 2;
+- a four-site single-root fixture with common nonidentity factors outside the
+  tree for reviewed repairs 1 and 3;
+- separate unfiltered-complete-collection gates for general clause witnesses
+  and full-basis operator-level witnesses; focused or selector-filtered runs do
+  not claim gate completeness;
 - exact complex-amplitude agreement rather than fidelity-only agreement;
 - the measured edge ledger satisfies equality with the uncompressed bound;
 - construction-ledger predictions equal observed site and bond sizes;
@@ -352,9 +361,10 @@ Current focused gate:
 - a deliberate dense-correct global bond-growth corruption and a separate
   bond-correct amplitude corruption are both detected before commit.
 
-This phase implements an untruncated construction and exact-small numerical
-checks; it does not prove efficient contraction or small bond under repeated
-updates. The product bound may still grow exponentially.
+This phase implements an untruncated construction and fixed-graph,
+fixed-rank exact-small numerical checks; it does not prove generic operator
+equivalence, efficient contraction, or small bond under repeated updates. The
+product bound may still grow exponentially.
 
 ### Phase 4: hybrid instruments and cross-round state
 

@@ -44,6 +44,11 @@ RECTANGLE_EDGES = (
     (1, 4),
     (2, 5),
 )
+FOUR_SITE_ROUTING_EDGES = (
+    (0, 1),
+    (0, 2),
+    (2, 3),
+)
 
 
 def _circuit(edges):
@@ -89,6 +94,37 @@ def _independent_pauli_sum_action(terms, state):
     return out
 
 
+def _full_basis_operator_reconstruction(*, edges, terms):
+    num_qubits = len(terms[0][1])
+    dimension = 1 << num_qubits
+    implemented_columns = []
+    reference_columns = []
+    updates = []
+    operator = _operator(terms)
+
+    for basis_index in range(dimension):
+        circuit = _circuit(edges)
+        basis_state = np.zeros(dimension, dtype=np.complex128)
+        basis_state[basis_index] = 1.0
+        for qubit in range(num_qubits):
+            if basis_index & (1 << (num_qubits - 1 - qubit)):
+                circuit.apply_gate("X", qubit)
+
+        carrier = QuimbPEPSCarrier(circuit)
+        updates.append(carrier.apply_coherent_pauli_sum(operator))
+        implemented_columns.append(carrier.state_vector())
+        reference_columns.append(
+            _independent_pauli_sum_action(terms, basis_state)
+        )
+
+    return (
+        operator,
+        tuple(updates),
+        np.column_stack(implemented_columns),
+        np.column_stack(reference_columns),
+    )
+
+
 def _edge_rows(update):
     return {frozenset(row.site_edge): row for row in update.edge_bonds}
 
@@ -128,28 +164,88 @@ def _raw_peps_vector(psi, gauges, site_order):
     ).reshape(-1)
 
 
+@pytest.mark.gcapeps_full_basis_clause("lemma3_operator_equality")
 @pytest.mark.gcapeps_clause("lemma3_operator_equality")
-def test_exact_small_basis_reconstruction_matches_dense_operator():
-    operator = _operator(
-        (
-            (0.8 + 0.1j, "II", 1.0),
-            (0.2 - 0.05j, "XI", 1.0),
-            (-0.17j, "YZ", 1.0),
+def test_exact_small_basis_reconstruction_matches_independent_pauli_action():
+    terms = (
+        (0.8 + 0.1j, "II", 1.0),
+        (0.2 - 0.05j, "XI", 1.0),
+        (-0.17j, "YZ", 1.0),
+    )
+    operator, updates, implemented, reference = (
+        _full_basis_operator_reconstruction(
+            edges=((0, 1),),
+            terms=terms,
         )
     )
-    columns = []
-    for basis_index in range(4):
-        circuit = _circuit(((0, 1),))
-        for qubit in range(2):
-            if basis_index & (1 << (1 - qubit)):
-                circuit.apply_gate("X", qubit)
-        carrier = QuimbPEPSCarrier(circuit)
-        carrier.apply_coherent_pauli_sum(operator)
-        columns.append(carrier.state_vector())
 
-    implemented = np.column_stack(columns)
+    assert operator.dependence_set == (0, 1)
+    assert all(update.routing_vertices == (0, 1) for update in updates)
+    assert all(update.routing_tree_edges == ((0, 1),) for update in updates)
+    assert_allclose(implemented, reference, rtol=0.0, atol=2e-12)
 
-    assert_allclose(implemented, operator.to_dense(), atol=2e-12)
+
+@pytest.mark.gcapeps_full_basis_clause("lemma3_operator_equality")
+@pytest.mark.gcapeps_full_basis_clause("lemma3_repair1_routing_common_factor")
+@pytest.mark.gcapeps_full_basis_clause("lemma3_repair2")
+@pytest.mark.gcapeps_clause("lemma3_operator_equality")
+@pytest.mark.gcapeps_clause("lemma3_repair1")
+@pytest.mark.gcapeps_clause("lemma3_repair2")
+def test_full_basis_covers_common_routing_factor_and_root_copy():
+    terms = (
+        (0.73 + 0.04j, "IIXI", 1.0),
+        (-0.19j, "ZXXY", 1.0),
+    )
+    operator, updates, implemented, reference = (
+        _full_basis_operator_reconstruction(
+            edges=FOUR_SITE_ROUTING_EDGES,
+            terms=terms,
+        )
+    )
+
+    assert operator.dependence_set == (0, 1, 3)
+    assert {term.word.codes[2] for term in operator.canonical_terms} == {1}
+    for update in updates:
+        assert update.routing_root == 0
+        assert update.routing_vertices == (0, 1, 2, 3)
+        assert update.routing_tree_edges == FOUR_SITE_ROUTING_EDGES
+        assert sum(0 in edge for edge in update.routing_tree_edges) == 2
+        assert 2 not in update.dependence_set
+        assert 2 in update.routing_vertices
+    assert_allclose(implemented, reference, rtol=0.0, atol=2e-12)
+
+
+@pytest.mark.gcapeps_full_basis_clause("lemma3_operator_equality")
+@pytest.mark.gcapeps_full_basis_clause(
+    "lemma3_repair1_outside_tree_common_factor"
+)
+@pytest.mark.gcapeps_full_basis_clause("lemma3_repair3")
+@pytest.mark.gcapeps_clause("lemma3_operator_equality")
+@pytest.mark.gcapeps_clause("lemma3_repair1")
+@pytest.mark.gcapeps_clause("lemma3_repair3")
+def test_full_basis_covers_outside_factors_and_single_root():
+    terms = (
+        (0.67 + 0.03j, "IXYZ", 1.0),
+        (-0.21j, "ZXYZ", 1.0),
+    )
+    operator, updates, implemented, reference = (
+        _full_basis_operator_reconstruction(
+            edges=FOUR_SITE_ROUTING_EDGES,
+            terms=terms,
+        )
+    )
+
+    assert operator.dependence_set == (0,)
+    assert tuple(
+        {term.word.codes[qubit] for term in operator.canonical_terms}
+        for qubit in (1, 2, 3)
+    ) == ({1}, {2}, {3})
+    for update in updates:
+        assert update.routing_root == 0
+        assert update.routing_vertices == (0,)
+        assert update.routing_tree_edges == ()
+        assert all(qubit not in update.routing_vertices for qubit in (1, 2, 3))
+    assert_allclose(implemented, reference, rtol=0.0, atol=2e-12)
 
 
 @pytest.mark.gcapeps_clause("lemma3_rank1")

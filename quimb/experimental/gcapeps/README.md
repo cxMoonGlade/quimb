@@ -57,8 +57,9 @@ persistent Quimb `CircuitPEPSSimpleUpdate` residual.
   `not_checked_above_exact_small_ceiling` and relies only on the structural
   validator. This checks the operator action on the current residual state,
   not operator equality. It is derived from the same coherent-Pauli IR and is
-  not an independent oracle; the bitwise dense fixtures and exact-small basis
-  reconstruction remain separate test references.
+  not an independent oracle. Three fixed exact-small full-basis fixtures instead
+  reconstruct every computational-basis column against an independently written
+  test-side bitwise Pauli-sum action.
 - The numerical-only construction ledger records per-site operator and state
   elements, predicted and observed tensor sizes, logical complex128 payload
   bytes, dtype, and backend. General nonunitary sums also receive an exact
@@ -84,10 +85,19 @@ custom site order, nontrivial gauges, continued native gates, disconnected
 graph failure, state annihilation, resource guards, a dense-correct global
 bond-growth mutation, a bond-correct amplitude corruption, and a pairwise-
 distinct gauge fixture that distinguishes `(old_bond, term_label)` from the
-reversed fused layout. Clause markers are collection-checked against the
-declared set pinned by the fork commit. Marker coverage is a test-maintenance
-contract, not proof of a theorem clause. These are construction tests, not
-runtime or accuracy benchmarks.
+reversed fused layout. Its full-basis group contains one two-qubit baseline and
+two four-site adversarial fixtures: one has a common nonidentity factor at a
+routing vertex in `T \ W` and a degree-two coefficient-bearing root; the other
+has a single-root tree and common nonidentity factors at every site outside the
+tree. Together they give finite operator-level witnesses for the three reviewed
+Lemma-3 repairs. `gcapeps_clause` and the stricter
+`gcapeps_full_basis_clause` are checked separately on an unfiltered complete
+experimental collection. Focused or selector-filtered runs still validate
+marker syntax and names but do not claim complete witness coverage. Marker
+coverage is a test-maintenance contract, not proof of a theorem clause. The bitwise
+helper is independent of the production dense-operator builder, not an
+independent scientific ground truth. These are fixed construction tests, not
+generic equivalence, runtime, or accuracy benchmarks.
 
 The ordinary test environments install Stim 1.16.0 as a required dependency,
 so missing Stim fails rather than skipping the GCAPEPS suite. The isolated
