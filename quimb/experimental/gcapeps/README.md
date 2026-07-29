@@ -1,9 +1,12 @@
 # Experimental GCAPEPS carrier
 
-Status: qubit-only Phase 3 engineering carrier with exact, untruncated
-tree-routed coherent Pauli sums on a NumPy-complex128 path. This package is not a
-canonical Record backend, a qutrit/prime-\(d\) implementation, or efficiency
-evidence.
+Status: qubit-only Phase 3 engineering carrier with two explicit
+multi-site paths on NumPy complex128: the default exact, untruncated
+tree-routed coherent-PEPO construction and an opt-in Quimb-native simple-update
+compilation for Hermitian signed-Pauli rotations. The native path can truncate
+and emits local split diagnostics only. This package is not a canonical Record
+backend, a qutrit/prime-\(d\) implementation, a generic truncation
+certificate, or efficiency evidence.
 
 The state invariant is
 
@@ -19,6 +22,20 @@ persistent Quimb `CircuitPEPSSimpleUpdate` residual.
 - A physical signed-Pauli rotation is pulled back as
   \(Q=C^\dagger P C\), then applied coherently as
   \(\cos(\theta/2)I-i\sin(\theta/2)Q\).
+- Multi-site rotations default to `pauli_rotation_strategy="exact_tree"`.
+  The opt-in `"native_simple_update"` strategy compiles local basis changes,
+  raw graph-edge SWAP/CNOT gates, one signed root `RZ`, and exact reverse
+  uncomputation. The full graph, site order, route, raw-gate transcript, and
+  digest are bound; execution recompiles and requires exact plan equality.
+  Generic `CoherentPauliSum` updates never enter this specialized path and
+  remain on the exact tree lowerer.
+- Before each native two-site split, an uncapped shadow is replayed from the
+  same owned candidate pre-state. Its full and kept singular spectra determine
+  whether `max_bond`, relative cutoff, both, or neither reduced the local bond,
+  and whether the removed squared weight is positive. The shadow is discarded;
+  its ledger is explicitly not a whole-state, accumulated, measurement, or
+  Record error bound. Native split factors never update the theorem Eq. (17)
+  PEPO/refactor construction ledger.
 - `CoherentPauliSum` retains finite complex amplitudes and signed Pauli phases,
   combines duplicate bodies with stable summation, and removes only exact
   structural zeros. Its terms are never sampled or applied sequentially.
@@ -39,7 +56,8 @@ persistent Quimb `CircuitPEPSSimpleUpdate` residual.
   tensors, 32-bit gauges, NumPy `complex64` coefficients, and NumPy `float32`
   angles without silently widening them. Dense audits also require a genuine
   complex128 result.
-- Every coherent update freezes the route, adapter revision, active rank,
+- Every exact tree coherent update freezes the route, adapter revision, active
+  rank,
   per-edge dimensions, gauge sizes, configured cutoff, and the fact that no
   truncation or compression was applied. Edge rows keep three meanings
   separate: the PEPO-only Eq. (17) product, a refactor operator-Schmidt
@@ -78,6 +96,14 @@ persistent Quimb `CircuitPEPSSimpleUpdate` residual.
   frame-free mechanics slice. It computes each Born mass by full overlap,
   applies \(|0\rangle\langle b|/\sqrt{p_b\langle\psi|\psi\rangle}\) to an
   independent branch, and leaves the parent unchanged.
+
+The native-path suite additionally reconstructs a complete two-site operator,
+checks a signed remote rotation through two dirty router sites, keeps exact-tree
+as the default, and uses a non-claim-bearing two-qubit pilot to prove that cap
+and relative-cutoff controls can remove a positive local singular-value tail.
+It also corrupts hashes, step order, cause, configuration, spectrum, counts,
+and dtype, and verifies atomic failure. These tests establish the implemented
+finite construction and local ledger semantics, not generic PEPS faithfulness.
 
 The Phase 3 suite covers 2x2 and 2x3 graphs, disconnected operator support,
 loop/off-tree bonds, complex coefficients, signed Y phases, tiny nonzero terms,

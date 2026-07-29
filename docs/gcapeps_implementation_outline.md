@@ -101,9 +101,11 @@ R_P(\theta)
 \cos(\theta/2)I-i\sin(\theta/2)P .
 \]
 
-One-site rotations retain the dense local path. Multi-site rotations and
-generic coherent Pauli sums now use the exact tree-routed PEPO construction in
-Section 6. Their terms remain complex amplitudes throughout.
+One-site rotations retain the dense local path. Multi-site rotations default
+to the exact tree-routed PEPO construction in Section 6. Hermitian signed-Pauli
+rotations can instead opt into the graph-local Quimb-native path in Phase 3b;
+generic coherent Pauli sums always remain on the exact tree construction. Their
+terms remain complex amplitudes throughout.
 
 ### 3.3 Measurement and reset
 
@@ -179,6 +181,7 @@ quimb/experimental/gcapeps/
 ├── pepo.py        # exact tree PEPO fusion and per-edge validation
 ├── resources.py   # exact-shape guards and construction ledger
 ├── metrics.py     # complete-vector exact-small metric records
+├── native.py      # opt-in raw-gate Pauli compiler and local split ledger
 ├── reference.py   # debug-only global direct-sum comparator
 ├── state.py       # frame-aware Clifford/coherent-operator router
 └── README.md      # current claim boundary
@@ -365,6 +368,42 @@ This phase implements an untruncated construction and fixed-graph,
 fixed-rank exact-small numerical checks; it does not prove generic operator
 equivalence, efficient contraction, or small bond under repeated updates. The
 product bound may still grow exponentially.
+
+### Phase 3b: opt-in native Pauli rotations and forced truncation
+
+Implemented engineering slice:
+
+- keep `exact_tree` as the carrier default and expose
+  `native_simple_update` only for Hermitian signed-Pauli rotations;
+- re-root the deterministic routed tree at the last support site, then compile
+  support-only basis changes, graph-edge raw complex128 SWAP/CNOT gates, one
+  signed root `RZ`, reverse parity uncomputation, and inverse basis changes;
+- restore dirty routing sites rather than treating them as clean workspaces;
+- bind site order, full graph, route, every raw gate, canonical transcript, and
+  SHA-256 plan digest; recompile and require exact plan equality before mutating
+  an independently owned candidate, then commit only after every gauge, dtype,
+  plan, and ledger validation succeeds;
+- replay every native two-site gate on an uncapped shadow copied from the same
+  candidate pre-state, then record full/kept local spectra, cap and cutoff keep
+  counts, cause, dimension reduction, and positive discarded squared weight;
+- keep the shadow and its factors outside the candidate and outside the exact
+  PEPO/refactor Eq. (17) resource ledger.
+
+Current construction gate:
+
+- complete two-site basis-column equality against a literal `U_ZZ`;
+- signed four-site routing through two asymmetric live router states;
+- untruncated native/exact-tree state agreement;
+- a preregistration-excluded pilot where `max_bond=1` removes a nonzero tail,
+  plus high-cap, direct-final-gate, inert-cutoff, and cutoff-only controls;
+- deliberate plan hash/order, cause/configuration/spectrum/count, dtype, and
+  mutation corruptions fail closed.
+
+The split ledger is a local simple-update diagnostic. Even when its spectrum is
+a Schmidt spectrum on a bridge, it is not a generic loopy-PEPS, accumulated,
+measurement, or Record error certificate. The held-out bridge experiment and
+its independent dense anchor live in the parent repository and require clean,
+commit-bound fork and parent identities before execution.
 
 ### Phase 4: hybrid instruments and cross-round state
 

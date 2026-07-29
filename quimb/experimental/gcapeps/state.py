@@ -119,6 +119,7 @@ class GCAPEPSState:
         *,
         site_order=None,
         contraction_optimize="auto-hq",
+        pauli_rotation_strategy="exact_tree",
     ) -> "GCAPEPSState":
         """Construct from a Quimb simple-update PEPS circuit."""
 
@@ -126,6 +127,7 @@ class GCAPEPSState:
             circuit,
             site_order=site_order,
             contraction_optimize=contraction_optimize,
+            pauli_rotation_strategy=pauli_rotation_strategy,
         )
         return cls(frame, carrier)
 
@@ -298,12 +300,10 @@ class GCAPEPSState:
             residual_revision_before=revision_before,
             residual_revision_after=_residual_revision(carrier_candidate),
             physical_terms=tuple(
-                f"{term.coefficient!r}*{term.word}"
-                for term in operator.terms
+                f"{term.coefficient!r}*{term.word}" for term in operator.terms
             ),
             pulled_back_terms=tuple(
-                f"{term.coefficient!r}*{term.word}"
-                for term in pulled.terms
+                f"{term.coefficient!r}*{term.word}" for term in pulled.terms
             ),
         )
         self._carrier = carrier_candidate

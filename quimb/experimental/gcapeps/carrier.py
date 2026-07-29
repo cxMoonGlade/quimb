@@ -12,6 +12,12 @@ from ...tensor.circuit.gates import Gate
 from ...tensor.circuit.peps import CircuitPEPSSimpleUpdate
 from ._numerics import NUMERICAL_TOLERANCE, finite_float64_scalar
 from .coherent import CoherentPauliSum
+from .native import (
+    NativePauliRotationPlan,
+    NativeTruncationLedger,
+    compile_native_pauli_rotation,
+    execute_native_pauli_rotation,
+)
 from .pauli import (
     QubitPauliWord,
     local_pauli_rotation_matrix,
@@ -90,6 +96,14 @@ class ResidualUpdate:
     contraction_optimize: object | None = None
     resource_ledger: PEPOConstructionLedger | None = None
     dense_operator_action: DenseOperatorActionEvidence | None = field(
+        default=None,
+        kw_only=True,
+    )
+    native_plan: NativePauliRotationPlan | None = field(
+        default=None,
+        kw_only=True,
+    )
+    native_truncation_ledger: NativeTruncationLedger | None = field(
         default=None,
         kw_only=True,
     )
@@ -326,6 +340,10 @@ class QuimbPEPSCarrier:
     resource_limits : GCAPEPSResourceLimits, optional
         Exact-shape construction guards. Limits are numerical-only resource
         policy and do not certify state or Record accuracy.
+    pauli_rotation_strategy : {"exact_tree", "native_simple_update"}, optional
+        Multi-site Hermitian Pauli-rotation lowering. The exact tree-PEPO
+        construction remains the default. Native simple update is opt-in and
+        records local split diagnostics rather than a global error bound.
     """
 
     def __init__(
@@ -335,6 +353,7 @@ class QuimbPEPSCarrier:
         site_order=None,
         contraction_optimize="auto-hq",
         resource_limits=None,
+        pauli_rotation_strategy="exact_tree",
     ):
         if not isinstance(circuit, CircuitPEPSSimpleUpdate):
             raise TypeError("circuit must be a CircuitPEPSSimpleUpdate")
@@ -343,6 +362,14 @@ class QuimbPEPSCarrier:
         elif not isinstance(resource_limits, GCAPEPSResourceLimits):
             raise TypeError(
                 "resource_limits must be a GCAPEPSResourceLimits or None"
+            )
+        if pauli_rotation_strategy not in (
+            "exact_tree",
+            "native_simple_update",
+        ):
+            raise ValueError(
+                "pauli_rotation_strategy must be 'exact_tree' or "
+                "'native_simple_update'"
             )
         validate_numpy_complex128_peps(
             psi=circuit._psi,
@@ -367,6 +394,7 @@ class QuimbPEPSCarrier:
             tuple(edge): 1 for edge in circuit.edges
         }
         self._revision = 0
+        self._pauli_rotation_strategy = pauli_rotation_strategy
 
     @classmethod
     def _from_owned(
@@ -379,6 +407,7 @@ class QuimbPEPSCarrier:
         routed_rank_products,
         refactor_operator_schmidt_products,
         revision,
+        pauli_rotation_strategy,
     ) -> "QuimbPEPSCarrier":
         out = object.__new__(cls)
         out._circuit = circuit
@@ -390,6 +419,7 @@ class QuimbPEPSCarrier:
             refactor_operator_schmidt_products
         )
         out._revision = revision
+        out._pauli_rotation_strategy = pauli_rotation_strategy
         return out
 
     @property
@@ -447,6 +477,12 @@ class QuimbPEPSCarrier:
         """Frozen numerical-only construction limits."""
 
         return self._resource_limits
+
+    @property
+    def pauli_rotation_strategy(self) -> str:
+        """Frozen lowering strategy for multi-site Pauli rotations."""
+
+        return self._pauli_rotation_strategy
 
     @property
     def routed_rank_products(
@@ -510,6 +546,7 @@ class QuimbPEPSCarrier:
             refactor_operator_schmidt_products=(
                 self._refactor_operator_schmidt_products
             ),
+            pauli_rotation_strategy=self._pauli_rotation_strategy,
             revision=self._revision,
         )
 
@@ -592,6 +629,12 @@ class QuimbPEPSCarrier:
                 approximate_contraction_applied=False,
             )
         if len(support) > 1:
+            if self._pauli_rotation_strategy == "native_simple_update":
+                return self._apply_native_pauli_rotation(
+                    checked,
+                    angle,
+                    operator,
+                )
             return self._apply_coherent_pauli_sum(
                 operator,
                 operation="pauli_rotation",
@@ -632,6 +675,83 @@ class QuimbPEPSCarrier:
             smudging_applied=False,
             approximate_contraction_applied=False,
         )
+
+    def _apply_native_pauli_rotation(
+        self,
+        word: QubitPauliWord,
+        angle_radians: float,
+        operator: CoherentPauliSum,
+    ) -> ResidualUpdate:
+        """Apply one graph-local native gadget on an owned candidate.
+
+        Every two-site split is accompanied by an uncapped shadow replay.
+        Its discarded-weight ledger is a local cause diagnostic, not a
+        whole-state or Record error bound.
+        """
+
+        before = self.max_bond_dimension
+        revision_before = self._revision
+        plan = compile_native_pauli_rotation(
+            word,
+            angle_radians,
+            site_order=self._sites,
+            graph_edges=self._circuit.edges,
+        )
+        execution = execute_native_pauli_rotation(self._circuit, plan)
+        candidate = execution.circuit
+        ledger = execution.ledger
+        validate_numpy_complex128_peps(
+            psi=candidate._psi,
+            gauges=candidate.gauges,
+        )
+        after_value = candidate._psi.max_bond()
+        after = 1 if after_value is None else int(after_value)
+        revision_after = revision_before + 1
+        truncation_applied = ledger.positive_discarded_event_count > 0
+        update = ResidualUpdate(
+            operation="pauli_rotation",
+            strategy="native_graph_local_pauli_rotation_simple_update",
+            support=word.support,
+            sites=plan.support_sites,
+            max_bond_before=before,
+            max_bond_after=after,
+            max_bond_limit=self.max_bond_limit,
+            cutoff=self.cutoff,
+            residual_revision_before=revision_before,
+            residual_revision_after=revision_after,
+            declared_term_count=operator.declared_term_count,
+            active_term_count=operator.active_term_count,
+            dependence_set=operator.dependence_set,
+            routing_root=plan.routing_root,
+            routing_vertices=plan.routing_vertices,
+            routing_tree_edges=plan.routing_tree_edges,
+            edge_bonds=(),
+            gauge_strategy="quimb_native_simple_update_per_two_site_split",
+            truncation_applied=truncation_applied,
+            candidate_norm_squared=None,
+            nonzero_validation=(
+                "unitary_target_with_local_truncation_diagnostic"
+                if truncation_applied
+                else "unitary_pauli_rotation"
+            ),
+            contraction_optimize=None,
+            resource_ledger=None,
+            dense_operator_action=None,
+            native_plan=plan,
+            native_truncation_ledger=ledger,
+            gauge_certification=(
+                "local_simple_update_spectrum_not_global_certificate"
+            ),
+            gauge_reconditioned=ledger.two_site_step_count > 0,
+            gauge_finite=True,
+            gauge_conditioning_status="local_simple_update_only",
+            compression_applied=ledger.dimension_reduction_event_count > 0,
+            smudging_applied=ledger.any_smudging_applied,
+            approximate_contraction_applied=False,
+        )
+        self._circuit = candidate
+        self._revision = revision_after
+        return update
 
     def apply_coherent_pauli_sum(
         self,
@@ -876,6 +996,7 @@ class QuimbPEPSCarrier:
             refactor_operator_schmidt_products=(
                 self._refactor_operator_schmidt_products
             ),
+            pauli_rotation_strategy=self._pauli_rotation_strategy,
             revision=self._revision + 1,
         )
         evidence = BranchEvidence(

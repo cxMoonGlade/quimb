@@ -31,6 +31,15 @@ from .frame import (
     sdim_backend_status,
 )
 from .metrics import ExactStateMetrics, evaluate_exact_state_metrics
+from .native import (
+    NativeExecutionResult,
+    NativeGateStep,
+    NativePauliRotationPlan,
+    NativeSplitRecord,
+    NativeTruncationLedger,
+    compile_native_pauli_rotation,
+    execute_native_pauli_rotation,
+)
 from .pauli import (
     PAULI_MATRICES,
     QubitPauliWord,
@@ -86,6 +95,11 @@ __all__ = (
     "GCAPEPSState",
     "GlobalDirectSumReference",
     "MeasurementBranch",
+    "NativeExecutionResult",
+    "NativeGateStep",
+    "NativePauliRotationPlan",
+    "NativeSplitRecord",
+    "NativeTruncationLedger",
     "PEPOConstructionLedger",
     "PEPOResourceError",
     "PauliRotationCarrier",
@@ -102,6 +116,8 @@ __all__ = (
     "TreePEPOLowering",
     "UnsupportedResidualOperation",
     "build_global_direct_sum_reference",
+    "compile_native_pauli_rotation",
+    "execute_native_pauli_rotation",
     "local_pauli_matrix",
     "local_pauli_rotation_matrix",
     "deterministic_routing_tree",
