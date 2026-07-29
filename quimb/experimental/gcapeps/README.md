@@ -1,12 +1,14 @@
 # Experimental GCAPEPS carrier
 
-Status: qubit-only Phase 3 engineering carrier with two explicit
+Status: qubit-only Phase 3 engineering carrier with three explicit
 multi-site paths on NumPy complex128: the default exact, untruncated
 tree-routed coherent-PEPO construction and an opt-in Quimb-native simple-update
-compilation for Hermitian signed-Pauli rotations. The native path can truncate
-and emits local split diagnostics only. This package is not a canonical Record
-backend, a qutrit/prime-\(d\) implementation, a generic truncation
-certificate, or efficiency evidence.
+compilation for Hermitian signed-Pauli rotations, plus the opt-in
+`exact_tree_then_native_compress` path that constructs the exact tree PEPO and
+raw-splits its routed edges with an identity operator. Both native split paths
+can truncate and emit local diagnostics only. This package is not a
+canonical Record backend, a qutrit/prime-\(d\) implementation, or a generic
+truncation certificate. It is not efficiency evidence.
 
 The state invariant is
 
@@ -29,6 +31,71 @@ persistent Quimb `CircuitPEPSSimpleUpdate` residual.
   digest are bound; execution recompiles and requires exact plan equality.
   Generic `CoherentPauliSum` updates never enter this specialized path and
   remain on the exact tree lowerer.
+- The second opt-in strategy is
+  `pauli_rotation_strategy="exact_tree_then_native_compress"`. It first
+  constructs and validates the same exact tree PEPO, takes the routed-edge
+  order from that construction ledger, and calls raw `_psi.gate_simple_` with
+  a complex128 two-qubit identity. It never calls the public physical-gate
+  path and never appends to `_gates`.
+- Its exact construction and compression evidence are separate dataclasses.
+  Compression rows cannot alter PEPO or refactor factors. A successful
+  compression increments `construction_epoch` and resets both epoch-local
+  product maps to one on every edge. A lifetime product is only a
+  counterfactual diagnostic, not an actual post-compression bond bound.
+- `compression_evidence=False` is the no-shadow performance mode.
+  `compression_evidence=True` creates an independently owned uncapped shadow
+  from each immediate pre-split state and records full/kept spectra, cause,
+  and discarded squared weight. Shadow and candidate state hashes must match
+  before the split. The shadow never enters the committed carrier.
+- A per-call `span_factory(stage_name)` timing seam is optional on
+  `apply_pauli_rotation`. Hybrid routing emits `signed_pullback`; Clifford-only
+  updates emit `frame_composition`. The compressed carrier emits, in order,
+  `route_planning`, `exact_PEPO_lowering`, `construction_validation`,
+  `dense_operator_action_validation`, `native_identity_compression`,
+  `compression_validation`, and `candidate_commit`. Each routed edge nests
+  `native_compression_split:<index>` under native compression. Evidence mode
+  additionally nests `uncapped_shadow_replay:<index>` inside the matching
+  split. The factory must return a context manager. The default is `None`; no
+  timing state is retained by the carrier. If a timing context raises, the
+  uncommitted candidate is discarded; candidate-commit exit failures roll
+  back all carrier fields.
+- A separate per-call `ownership_callback(event, roots, metadata)` seam is
+  optional on state `apply_clifford`, state `apply_pauli_rotation`, and carrier
+  `apply_pauli_rotation`. `event` is exactly `acquire`, `sample`, or `release`;
+  `roots` is a tuple of live privately owned objects; and metadata is a frozen
+  `OwnershipEventMetadata` whose positional `root_roles` names every root. The
+  callback must return `None`, inspect synchronously, and retain no root. It
+  never reads the public `.circuit` snapshot property. `None` takes only
+  explicit branches and constructs no roots or metadata. Rotation ownership
+  sampling requires `exact_tree_then_native_compress`; unsupported strategies
+  fail before an inner carrier mutation.
+- A multi-site rotation samples `pre_`/`post_` boundaries for signed pullback,
+  route planning, exact PEPO lowering, construction validation, dense operator-
+  action validation, native identity compression, every indexed native
+  compression split, compression validation, carrier commit, and state commit.
+  Candidate-copy `acquire`/`sample` events and predecessor `release` events
+  remain explicit. Evidence shadows emit `shadow_copy`, `shadow_post_replay`,
+  `shadow_pre_release`, and `shadow_release`, all with `evidence_only=True`.
+- Exact-small vector checkpoints cover `dense_before_vector_materialized` and
+  `dense_before_vector_pre_release`; when uncapped validation is active they
+  also cover `untruncated_vector_materialized`,
+  `compressed_vector_materialized`, `compression_difference_materialized`,
+  and `compression_vectors_pre_release`. One-site rotations similarly cover
+  `literal_lift_materialized`, pre/post one-site absorption, and
+  `literal_lift_pre_release`. These roots are separate from timing spans.
+- State callbacks prepend the old committed carrier, live frame, routing
+  history, and (while live) signed pullback result to nested carrier/compression
+  samples. Clifford checkpoints include `frame_candidate_copy`, pre/post frame
+  composition, pre/post frame commit, and predecessor release. A callback
+  failure leaves or restores the public carrier/state transaction exactly;
+  release events expose only remaining logical owners and put the released role
+  in `transition_roles`.
+- Routed identity compression pins `cutoff=0`, `cutoff_mode="rel"`,
+  `method="svd"`, `renorm=False`, `absorb=None`, `smudge=1e-12`, `power=1`,
+  and `contract="reduce-split"`. It strips inherited `contract` and
+  `propagate_tags`, rejects every other unknown split key, requires
+  complex128 tensors and C-contiguous nonnegative float64 gauges, and
+  materializes only selected exact-zero gauges before a split.
 - Before each native two-site split, an uncapped shadow is replayed from the
   same owned candidate pre-state. Its full and kept singular spectra determine
   whether `max_bond`, relative cutoff, both, or neither reduced the local bond,
@@ -133,13 +200,16 @@ bootstrap is not a transitive dependency lock, commit binding, or byte
 attestation, and the bounded differential does not claim randomized,
 end-to-end carrier, generalized-qudit, or leakage-qutrit acceptance.
 
-Repeated routed updates can still grow a bond under the PEPO-only Eq. (17)
+Repeated uncompressed routed updates can still grow a bond under the
+PEPO-only Eq. (17)
 ledger as
 \(D_e^{(m)}\le D_e^{(0)}\prod_{t:e\in T_t}r_t\), which may be exponential.
 The separate total resource product is the PEPO product times the cumulative
 refactor operator-Schmidt product; the latter is exactly one in the current
-no-refactor fork. Generic exact PEPS contraction remains hard. Finite-bond
-truncation,
+no-refactor fork. The compressed strategy records each exact precompression
+bond and then resets the epoch-local products after commit; it does not turn
+the historical product into an actual bond bound. Generic exact PEPS
+contraction remains hard. Whole-state finite-bond certification,
 measurement--reset--Record correctness, non-Markovian baths, matched plain-PEPS
 runtime, path-budgeted generic contraction, and live prime-\(d\) SDIM
 acceptance remain separate phases.

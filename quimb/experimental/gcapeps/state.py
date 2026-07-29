@@ -9,6 +9,11 @@ from ._numerics import finite_float64_scalar
 from .carrier import QuimbPEPSCarrier, ResidualUpdate
 from .coherent import CoherentPauliSum, CoherentPauliTerm
 from .frame import CliffordFrame
+from .ownership import (
+    _emit_ownership_event,
+    _prepend_ownership_context,
+    _require_optional_ownership_callback,
+)
 from .pauli import QubitPauliWord
 
 
@@ -34,7 +39,17 @@ class PauliRotationCarrier(Protocol):
         self,
         word: QubitPauliWord,
         angle_radians: float,
+        *,
+        span_factory=None,
+        ownership_callback=None,
     ) -> ResidualUpdate: ...
+
+
+def _require_optional_span_factory(span_factory) -> None:
+    """Fail closed before an instrumented state transition."""
+
+    if span_factory is not None and not callable(span_factory):
+        raise TypeError("span_factory must be callable or None")
 
 
 def _residual_revision(carrier: PauliRotationCarrier) -> int:
@@ -120,6 +135,7 @@ class GCAPEPSState:
         site_order=None,
         contraction_optimize="auto-hq",
         pauli_rotation_strategy="exact_tree",
+        compression_evidence=False,
     ) -> "GCAPEPSState":
         """Construct from a Quimb simple-update PEPS circuit."""
 
@@ -128,6 +144,7 @@ class GCAPEPSState:
             site_order=site_order,
             contraction_optimize=contraction_optimize,
             pauli_rotation_strategy=pauli_rotation_strategy,
+            compression_evidence=compression_evidence,
         )
         return cls(frame, carrier)
 
@@ -171,15 +188,87 @@ class GCAPEPSState:
             events=self._events,
         )
 
-    def apply_clifford(self, operation: object) -> RoutingEvent:
+    def apply_clifford(
+        self,
+        operation: object,
+        *,
+        span_factory=None,
+        ownership_callback=None,
+    ) -> RoutingEvent:
         """Route a physical Clifford entirely through the frame."""
 
+        _require_optional_span_factory(span_factory)
+        if ownership_callback is not None:
+            _require_optional_ownership_callback(ownership_callback)
         frame_candidate = self._frame.copy()
+        if ownership_callback is not None:
+            candidate_roots = (
+                self._carrier,
+                self._frame,
+                self._events,
+                frame_candidate,
+            )
+            candidate_roles = (
+                "state_committed_carrier",
+                "state_frame",
+                "state_routing_history",
+                "frame_candidate",
+            )
+            _emit_ownership_event(
+                ownership_callback,
+                "acquire",
+                candidate_roots,
+                scope="state",
+                checkpoint="frame_candidate_copy",
+                root_roles=candidate_roles,
+                transition_roles=("frame_candidate",),
+            )
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                candidate_roots,
+                scope="state",
+                checkpoint="frame_candidate_copy",
+                root_roles=candidate_roles,
+            )
+            del candidate_roots
         frame_before = frame_candidate.revision
         gates_before = self._carrier.num_gates
         bond_before = self._carrier.max_bond_dimension
         residual_revision = _residual_revision(self._carrier)
-        frame_candidate.apply_clifford(operation)
+        if ownership_callback is not None:
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                (
+                    self._carrier,
+                    self._frame,
+                    self._events,
+                    frame_candidate,
+                ),
+                scope="state",
+                checkpoint="pre_frame_composition",
+                root_roles=candidate_roles,
+            )
+        if span_factory is None:
+            frame_candidate.apply_clifford(operation)
+        else:
+            with span_factory("frame_composition"):
+                frame_candidate.apply_clifford(operation)
+        if ownership_callback is not None:
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                (
+                    self._carrier,
+                    self._frame,
+                    self._events,
+                    frame_candidate,
+                ),
+                scope="state",
+                checkpoint="post_frame_composition",
+                root_roles=candidate_roles,
+            )
         event = RoutingEvent(
             column=len(self._events),
             round_index=self._round_index,
@@ -198,16 +287,93 @@ class GCAPEPSState:
             residual_revision_before=residual_revision,
             residual_revision_after=residual_revision,
         )
-        self._frame = frame_candidate
-        self._events.append(event)
+        if ownership_callback is None:
+            self._frame = frame_candidate
+            self._events.append(event)
+            return event
+
+        _emit_ownership_event(
+            ownership_callback,
+            "sample",
+            (
+                self._carrier,
+                self._frame,
+                self._events,
+                frame_candidate,
+                event,
+            ),
+            scope="state",
+            checkpoint="pre_frame_commit",
+            root_roles=(
+                "state_committed_carrier",
+                "state_frame",
+                "state_routing_history",
+                "frame_candidate",
+                "pending_routing_event",
+            ),
+        )
+        predecessor_frame = self._frame
+        predecessor_events = self._events
+        committed_events = list(predecessor_events)
+        committed_events.append(event)
+        try:
+            self._frame = frame_candidate
+            self._events = committed_events
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                (
+                    self._carrier,
+                    self._frame,
+                    predecessor_frame,
+                    self._events,
+                ),
+                scope="state",
+                checkpoint="post_frame_commit",
+                root_roles=(
+                    "state_committed_carrier",
+                    "state_frame",
+                    "frame_predecessor",
+                    "state_routing_history",
+                ),
+            )
+            _emit_ownership_event(
+                ownership_callback,
+                "release",
+                (self._carrier, self._frame, self._events),
+                scope="state",
+                checkpoint="frame_predecessor_release",
+                root_roles=(
+                    "state_committed_carrier",
+                    "state_frame",
+                    "state_routing_history",
+                ),
+                transition_roles=("frame_predecessor",),
+            )
+        except BaseException:
+            self._frame = predecessor_frame
+            self._events = predecessor_events
+            raise
+        del predecessor_frame, predecessor_events
         return event
 
     def apply_pauli_rotation(
         self,
         word: QubitPauliWord,
         angle_radians: float,
+        *,
+        span_factory=None,
+        ownership_callback=None,
     ) -> RoutingEvent:
-        """Pull back and coherently apply a physical Pauli rotation."""
+        """Pull back and coherently apply a physical Pauli rotation.
+
+        ``span_factory`` is forwarded only when explicitly supplied.
+        ``ownership_callback`` is an independent synchronous logical-memory
+        seam; it must not retain the live roots it receives.
+        """
+        _require_optional_span_factory(span_factory)
+        if ownership_callback is not None:
+            _require_optional_ownership_callback(ownership_callback)
 
         if not isinstance(word, QubitPauliWord):
             raise TypeError("word must be a QubitPauliWord")
@@ -219,12 +385,116 @@ class GCAPEPSState:
             angle_radians,
             name="angle_radians",
         )
-        pulled = self._frame.pullback_pauli(word)
+        if ownership_callback is not None:
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                (self._carrier, self._frame, self._events),
+                scope="state",
+                checkpoint="pre_signed_pullback",
+                root_roles=(
+                    "state_committed_carrier",
+                    "state_frame",
+                    "state_routing_history",
+                ),
+            )
+        if span_factory is None:
+            pulled = self._frame.pullback_pauli(word)
+        else:
+            with span_factory("signed_pullback"):
+                pulled = self._frame.pullback_pauli(word)
+        if ownership_callback is not None:
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                (
+                    self._carrier,
+                    self._frame,
+                    self._events,
+                    pulled,
+                ),
+                scope="state",
+                checkpoint="post_signed_pullback",
+                root_roles=(
+                    "state_committed_carrier",
+                    "state_frame",
+                    "state_routing_history",
+                    "signed_pullback_result",
+                ),
+            )
         carrier_candidate = self._carrier.copy()
+        if ownership_callback is not None:
+            outer_roots = (
+                self._carrier,
+                self._frame,
+                self._events,
+                carrier_candidate,
+                pulled,
+            )
+            outer_roles = (
+                "state_committed_carrier",
+                "state_frame",
+                "state_routing_history",
+                "state_carrier_candidate",
+                "signed_pullback_result",
+            )
+            _emit_ownership_event(
+                ownership_callback,
+                "acquire",
+                outer_roots,
+                scope="state",
+                checkpoint="outer_carrier_copy",
+                root_roles=outer_roles,
+                transition_roles=("state_carrier_candidate",),
+            )
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                outer_roots,
+                scope="state",
+                checkpoint="outer_carrier_copy",
+                root_roles=outer_roles,
+            )
+            del outer_roots
+            carrier_ownership_callback = _prepend_ownership_context(
+                ownership_callback,
+                roots=(self._carrier, self._frame, self._events, pulled),
+                root_roles=(
+                    "state_committed_carrier",
+                    "state_frame",
+                    "state_routing_history",
+                    "signed_pullback_result",
+                ),
+                scope_prefix="state",
+            )
+        else:
+            carrier_ownership_callback = None
         gates_before = carrier_candidate.num_gates
         bond_before = carrier_candidate.max_bond_dimension
         residual_revision_before = _residual_revision(carrier_candidate)
-        update = carrier_candidate.apply_pauli_rotation(pulled, angle)
+        if span_factory is None and carrier_ownership_callback is None:
+            update = carrier_candidate.apply_pauli_rotation(pulled, angle)
+        elif span_factory is None:
+            update = carrier_candidate.apply_pauli_rotation(
+                pulled,
+                angle,
+                ownership_callback=carrier_ownership_callback,
+            )
+        elif carrier_ownership_callback is None:
+            update = carrier_candidate.apply_pauli_rotation(
+                pulled,
+                angle,
+                span_factory=span_factory,
+            )
+        else:
+            update = carrier_candidate.apply_pauli_rotation(
+                pulled,
+                angle,
+                span_factory=span_factory,
+                ownership_callback=carrier_ownership_callback,
+            )
+        if carrier_ownership_callback is not None:
+            del carrier_ownership_callback
         event = RoutingEvent(
             column=len(self._events),
             round_index=self._round_index,
@@ -245,8 +515,75 @@ class GCAPEPSState:
             physical_terms=(str(word),),
             pulled_back_terms=(str(pulled),),
         )
-        self._carrier = carrier_candidate
-        self._events.append(event)
+        del pulled
+        if ownership_callback is None:
+            self._carrier = carrier_candidate
+            self._events.append(event)
+            return event
+
+        _emit_ownership_event(
+            ownership_callback,
+            "sample",
+            (
+                self._carrier,
+                self._frame,
+                self._events,
+                carrier_candidate,
+                event,
+            ),
+            scope="state",
+            checkpoint="pre_state_commit",
+            root_roles=(
+                "state_committed_carrier",
+                "state_frame",
+                "state_routing_history",
+                "state_carrier_candidate",
+                "pending_routing_event",
+            ),
+        )
+        predecessor_carrier = self._carrier
+        predecessor_events = self._events
+        committed_events = list(predecessor_events)
+        committed_events.append(event)
+        try:
+            self._carrier = carrier_candidate
+            self._events = committed_events
+            _emit_ownership_event(
+                ownership_callback,
+                "sample",
+                (
+                    self._carrier,
+                    predecessor_carrier,
+                    self._frame,
+                    self._events,
+                ),
+                scope="state",
+                checkpoint="post_state_commit",
+                root_roles=(
+                    "state_committed_carrier",
+                    "state_predecessor_carrier",
+                    "state_frame",
+                    "state_routing_history",
+                ),
+            )
+            _emit_ownership_event(
+                ownership_callback,
+                "release",
+                (self._carrier, self._frame, self._events),
+                scope="state",
+                checkpoint="state_predecessor_release",
+                root_roles=(
+                    "state_committed_carrier",
+                    "state_frame",
+                    "state_routing_history",
+                ),
+                transition_roles=("state_predecessor_carrier",),
+            )
+        except BaseException:
+            self._carrier = predecessor_carrier
+            self._events = predecessor_events
+            raise
+        del predecessor_carrier, predecessor_events
         return event
 
     def apply_coherent_pauli_sum(

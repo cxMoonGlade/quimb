@@ -706,6 +706,97 @@ def _local_pepo_block(
     return block
 
 
+def plan_pauli_sum_routing(
+    *,
+    operator: CoherentPauliSum,
+    site_order,
+    graph_edges,
+) -> RoutedTree:
+    """Plan the deterministic route once, before exact PEPO lowering."""
+
+    if not isinstance(operator, CoherentPauliSum):
+        raise TypeError("operator must be a CoherentPauliSum")
+    sites = tuple(site_order)
+    if operator.num_qubits != len(sites):
+        raise ValueError("operator width does not match site_order")
+    dependence_sites = tuple(
+        sites[qubit] for qubit in operator.dependence_set
+    )
+    return deterministic_routing_tree(
+        sites=sites,
+        graph_edges=tuple(tuple(edge) for edge in graph_edges),
+        terminals=dependence_sites,
+    )
+
+
+def _validate_precomputed_routing_tree(
+    *,
+    tree,
+    sites,
+    graph_edges,
+    dependence_sites,
+) -> RoutedTree:
+    """Validate a trusted plan structurally without planning it again."""
+
+    if not isinstance(tree, RoutedTree):
+        raise TypeError("routing_tree must be a RoutedTree or None")
+    rank = {site: index for index, site in enumerate(sites)}
+    expected_terminals = tuple(
+        sorted(set(dependence_sites), key=rank.__getitem__)
+    )
+    expected_root = expected_terminals[0] if expected_terminals else sites[0]
+    if tree.terminals != expected_terminals:
+        raise ValueError("routing tree terminals disagree with the operator")
+    if tree.root != expected_root:
+        raise ValueError("routing tree root disagrees with the site order")
+    if len(tree.vertices) != len(set(tree.vertices)):
+        raise ValueError("routing tree contains duplicate vertices")
+    if any(site not in rank for site in tree.vertices):
+        raise ValueError("routing tree contains a non-PEPS vertex")
+    if tree.root not in tree.vertices:
+        raise ValueError("routing tree vertices omit the root")
+    if not set(tree.terminals).issubset(tree.vertices):
+        raise ValueError("routing tree vertices omit a terminal")
+    graph_keys = {_edge_key(*edge) for edge in graph_edges}
+    tree_keys = set()
+    adjacency = {site: set() for site in tree.vertices}
+    for edge in tree.edges:
+        if len(edge) != 2 or edge[0] == edge[1]:
+            raise ValueError("routing tree edge is invalid")
+        left, right = edge
+        if left not in adjacency or right not in adjacency:
+            raise ValueError("routing edge endpoint is not a tree vertex")
+        if rank[left] >= rank[right]:
+            raise ValueError("routing edge does not follow site order")
+        key = _edge_key(left, right)
+        if key in tree_keys:
+            raise ValueError("routing tree contains a duplicate edge")
+        if key not in graph_keys:
+            raise ValueError("routing tree contains a non-PEPS edge")
+        tree_keys.add(key)
+        adjacency[left].add(right)
+        adjacency[right].add(left)
+    visited = set()
+    frontier = [tree.root]
+    while frontier:
+        site = frontier.pop()
+        if site in visited:
+            continue
+        visited.add(site)
+        frontier.extend(adjacency[site] - visited)
+    if visited != set(tree.vertices) or len(tree.edges) != len(visited) - 1:
+        raise ValueError("routing tree must be connected and acyclic")
+    expected_vertices = tuple(sorted(tree.vertices, key=rank.__getitem__))
+    if tree.vertices != expected_vertices:
+        raise ValueError("routing tree vertices do not follow site order")
+    expected_edges = tuple(
+        sorted(tree.edges, key=lambda edge: (rank[edge[0]], rank[edge[1]]))
+    )
+    if tree.edges != expected_edges:
+        raise ValueError("routing tree edges do not follow site order")
+    return tree
+
+
 def lower_pauli_sum_into_raw_peps(
     *,
     psi,
@@ -718,6 +809,8 @@ def lower_pauli_sum_into_raw_peps(
     resource_limits: GCAPEPSResourceLimits | None = None,
     routed_rank_products=None,
     refactor_operator_schmidt_products=None,
+    float64_route_identity_gauges=False,
+    routing_tree: RoutedTree | None = None,
 ) -> TreePEPOLowering:
     """Mutate an owned raw gauged PEPS by one exact coherent operator sum.
 
@@ -729,6 +822,8 @@ def lower_pauli_sum_into_raw_peps(
     the per-edge products from earlier adapter-level routed constructions.
     """
 
+    if not isinstance(float64_route_identity_gauges, bool):
+        raise TypeError("float64_route_identity_gauges must be a bool")
     if not isinstance(operator, CoherentPauliSum):
         raise TypeError("operator must be a CoherentPauliSum")
     limits = _resolve_resource_limits(
@@ -768,12 +863,22 @@ def lower_pauli_sum_into_raw_peps(
         graph_edges
     ):
         raise ValueError("declared graph edges do not match the PEPS graph")
-    dependence_sites = tuple(sites[qubit] for qubit in operator.dependence_set)
-    tree = deterministic_routing_tree(
-        sites=sites,
-        graph_edges=graph_edges,
-        terminals=dependence_sites,
+    dependence_sites = tuple(
+        sites[qubit] for qubit in operator.dependence_set
     )
+    if routing_tree is None:
+        tree = plan_pauli_sum_routing(
+            operator=operator,
+            site_order=sites,
+            graph_edges=graph_edges,
+        )
+    else:
+        tree = _validate_precomputed_routing_tree(
+            tree=routing_tree,
+            sites=sites,
+            graph_edges=graph_edges,
+            dependence_sites=dependence_sites,
+        )
     tree_edge_keys = {_edge_key(*edge) for edge in tree.edges}
     site_to_qubit = {site: qubit for qubit, site in enumerate(sites)}
 
@@ -983,6 +1088,16 @@ def lower_pauli_sum_into_raw_peps(
         key = _edge_key(*edge)
         bond = old_bonds[key]
         route_index = route_indices[key]
+        if float64_route_identity_gauges and bond in gauges:
+            old_gauge = gauges[bond]
+            if (
+                not isinstance(old_gauge, np.ndarray)
+                or old_gauge.dtype != np.dtype(np.float64)
+            ):
+                raise TypeError(
+                    "compressed route input gauge must be float64"
+                )
+            gauges[route_index] = np.ones(rank, dtype=np.float64)
         tensor_multifuse(
             tuple(psi[site] for site in edge),
             (bond, route_index),

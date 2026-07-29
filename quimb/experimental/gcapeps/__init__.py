@@ -20,6 +20,14 @@ from .coherent import (
     CoherentPauliTerm,
     StructuralZeroOperator,
 )
+from .compression import (
+    TreeCompressionExecutionResult,
+    TreeCompressionGaugeRecord,
+    TreeCompressionLedger,
+    TreeCompressionSplitRecord,
+    execute_tree_identity_compression,
+    validate_tree_compression_circuit,
+)
 from .frame import (
     SDIM_INSPECTED_COMMIT,
     SDIM_SUPPORTED_VERSION,
@@ -40,6 +48,7 @@ from .native import (
     compile_native_pauli_rotation,
     execute_native_pauli_rotation,
 )
+from .ownership import OwnershipEventMetadata
 from .pauli import (
     PAULI_MATRICES,
     QubitPauliWord,
@@ -100,6 +109,7 @@ __all__ = (
     "NativePauliRotationPlan",
     "NativeSplitRecord",
     "NativeTruncationLedger",
+    "OwnershipEventMetadata",
     "PEPOConstructionLedger",
     "PEPOResourceError",
     "PauliRotationCarrier",
@@ -113,11 +123,17 @@ __all__ = (
     "StimCliffordFrame",
     "StructuralZeroOperator",
     "SiteTensorUpdate",
+    "TreeCompressionExecutionResult",
+    "TreeCompressionGaugeRecord",
+    "TreeCompressionLedger",
+    "TreeCompressionSplitRecord",
     "TreePEPOLowering",
     "UnsupportedResidualOperation",
     "build_global_direct_sum_reference",
     "compile_native_pauli_rotation",
     "execute_native_pauli_rotation",
+    "execute_tree_identity_compression",
+    "validate_tree_compression_circuit",
     "local_pauli_matrix",
     "local_pauli_rotation_matrix",
     "deterministic_routing_tree",
